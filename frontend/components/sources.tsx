@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { ActStatus } from "@/components/act-status";
 import { describeCelex, eurLexUrl } from "@/lib/celex";
 import type { RetrievedDocument } from "@/lib/sse";
@@ -12,10 +13,13 @@ export function Sources({
   ids: string[];
   documents: Map<string, RetrievedDocument>;
 }) {
+  // An Ask conversation shows one Sources list per answer, so the heading id
+  // must be unique per list.
+  const headingId = useId();
   if (ids.length === 0) return null;
   return (
-    <section aria-labelledby="sources-heading" className="motion-settle space-y-3 border-t border-border pt-4">
-      <h2 id="sources-heading" className="field-label">
+    <section aria-labelledby={headingId} className="motion-settle space-y-3 border-t border-border pt-4">
+      <h2 id={headingId} className="field-label">
         Sources
       </h2>
       <ul className="max-w-[66ch] space-y-3">

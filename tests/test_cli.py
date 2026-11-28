@@ -1,5 +1,5 @@
 from dataclasses import replace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import click as _click
 from click.testing import CliRunner
@@ -401,3 +401,53 @@ def test_drop_search_indexes_command_with_force():
 
     assert result.exit_code == 0, result.output
     mock_drop.assert_called_once()
+
+
+def test_eurlex_update_adds_only_new_acts_then_refreshes_statuses():
+    from models import Document
+
+    config = replace(_fake_config(), surrealdb_db="eurlex")
+    stored = {"32026R0001": True, "31991R0295": True}
+    new_doc = Document(celex_id="32026R0002", text="Άρθρο 1", labels=[], in_force=True)
+    report = MagicMock(listed=2, loaded=1, skipped=1, missing=[], empty=[], retried=[],
+                       needs_ocr=[], from_pdf=[])
+    embedder = MagicMock()
+    embedder.count_tokens = lambda t: len(t.split())
+    embedder.embed_passages.return_value = [[0.0]]
+
+    with patch("main.load_config", return_value=config), \
+         patch("main.act_statuses", return_value=stored), \
+         patch("main.update_years", return_value=[2026]), \
+         patch("main.load_eurlex_documents", return_value=([new_doc], report)) as load, \
+         patch("main.Embedder.from_pretrained", return_value=embedder), \
+         patch("main.ensure_schema"), \
+         patch("main.replace_documents") as replace_docs, \
+         patch("main.list_statuses", return_value={"31991R0295": False}) as statuses, \
+         patch("main.set_in_force") as set_status:
+        result = CliRunner().invoke(cli, ["eurlex-update"])
+
+    assert result.exit_code == 0, result.output
+    assert load.call_args.kwargs["exclude"] == set(stored)
+    assert load.call_args.kwargs["retry_missing_after_days"] == 1
+    assert {c.celex_id for c in replace_docs.call_args.args[1]} == {"32026R0002"}
+    assert statuses.call_count == 8  # one status query per decade since 1958
+    set_status.assert_called_once_with(config, ["31991R0295"], False)
+    assert "1 new" in result.output and "1 no longer in force" in result.output
+
+
+def test_eurlex_update_with_nothing_new_skips_embedding():
+    config = replace(_fake_config(), surrealdb_db="eurlex")
+    report = MagicMock(listed=1, loaded=0, skipped=1, missing=[], empty=[], retried=[],
+                       needs_ocr=[], from_pdf=[])
+    with patch("main.load_config", return_value=config), \
+         patch("main.act_statuses", return_value={"A": True}), \
+         patch("main.update_years", return_value=[2026]), \
+         patch("main.load_eurlex_documents", return_value=([], report)), \
+         patch("main.Embedder.from_pretrained") as from_pretrained, \
+         patch("main.list_statuses", return_value={}), \
+         patch("main.set_in_force") as set_status:
+        result = CliRunner().invoke(cli, ["eurlex-update"])
+
+    assert result.exit_code == 0, result.output
+    from_pretrained.assert_not_called()
+    set_status.assert_not_called()

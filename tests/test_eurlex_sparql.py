@@ -91,3 +91,28 @@ def test_pdf_items_prefer_pdfa1b_order_documents_and_batch():
     )
     greek_pdf_items([f"3{i:09d}" for i in range(85)], client, batch=40)
     assert client.request.call_count == 3  # the endpoint refuses very large queries
+
+
+def test_status_query_asks_only_for_in_force_under_a_celex_prefix():
+    from agent.ingestion.eurlex.sparql import status_query
+
+    query = status_query("3200")
+
+    assert 'STRSTARTS(STR(?celex), "3200")' in query
+    assert "resource_legal_in-force" in query
+    assert "expression_title" not in query  # status only: titles make it 4x slower
+
+
+def test_parse_statuses_maps_flags_and_skips_corrigenda():
+    from agent.ingestion.eurlex.sparql import parse_statuses
+
+    rows = [
+        {"celex": "32004R0261", "inforce": "1"},
+        {"celex": "31991R0295", "inforce": "0"},
+        {"celex": "32005L0060", "inforce": "false"},
+        {"celex": "32009L0033R(01)", "inforce": "1"},
+    ]
+
+    assert parse_statuses(rows) == {
+        "32004R0261": True, "31991R0295": False, "32005L0060": False,
+    }

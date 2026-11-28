@@ -83,3 +83,19 @@ export function yearRangeProblem(from: string, to: string): string | null {
   if (from && to && Number(from) > Number(to)) return "“From” must not be after “To”.";
   return null;
 }
+
+// The API accepts this many earlier turns (backend AskRequest.history); the
+// agent itself reads only the last few.
+const MAX_HISTORY = 20;
+
+// The earlier turns of an Ask conversation to send with a follow-up: those
+// that finished with an answer, oldest first. Unanswered and failed turns add
+// nothing the model could use.
+export function conversationHistory(
+  turns: { question: string; answer: string; error: string | null }[]
+): { question: string; answer: string }[] {
+  return turns
+    .filter((t) => t.answer.trim() !== "" && t.error === null)
+    .slice(-MAX_HISTORY)
+    .map(({ question, answer }) => ({ question, answer }));
+}

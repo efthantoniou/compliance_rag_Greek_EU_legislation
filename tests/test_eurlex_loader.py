@@ -90,3 +90,35 @@ def test_load_skips_pdf_text_that_needs_ocr():
     assert documents == []
     assert report.needs_ocr == ["A1"]
     assert report.from_pdf == []
+
+
+def test_exclude_skips_stored_acts_before_fetching():
+    acts = [ActMeta(f"A{i}", None, "", None, []) for i in range(3)]
+    fetcher = MagicMock()
+    fetcher.greek_html.return_value = None
+    fetcher.pdf_text.return_value = None
+
+    with patch("agent.ingestion.eurlex.loader.list_acts", return_value=acts), \
+         patch("agent.ingestion.eurlex.loader.load_hierarchy"):
+        _, report = load_eurlex_documents(2009, fetcher=fetcher, exclude={"A0", "A2"})
+
+    fetcher.prefetch.assert_called_once_with(["A1"])
+    assert report.listed == 3 and report.skipped == 2
+
+
+def test_retry_missing_forgets_stale_markers_before_prefetching():
+    acts = [ActMeta("A1", None, "", None, [])]
+    fetcher = MagicMock()
+    fetcher.greek_html.return_value = None
+    fetcher.pdf_text.return_value = None
+    fetcher.forget_missing.return_value = ["A1"]
+
+    with patch("agent.ingestion.eurlex.loader.list_acts", return_value=acts), \
+         patch("agent.ingestion.eurlex.loader.load_hierarchy"):
+        _, report = load_eurlex_documents(2026, fetcher=fetcher, retry_missing_after_days=1)
+
+    fetcher.forget_missing.assert_called_once_with(["A1"], older_than_days=1)
+    assert fetcher.method_calls.index(
+        next(c for c in fetcher.method_calls if c[0] == "forget_missing")
+    ) < fetcher.method_calls.index(next(c for c in fetcher.method_calls if c[0] == "prefetch"))
+    assert report.retried == ["A1"]

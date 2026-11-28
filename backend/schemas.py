@@ -63,8 +63,19 @@ class LabelsResponse(BaseModel):
     labels: list[Concept]  # the 21 level_1 domains, for the filter dropdown
 
 
+class Turn(BaseModel):
+    """One earlier exchange of an Ask conversation."""
+
+    question: str
+    answer: str
+
+
 class AskRequest(BaseModel):
     question: str
+    # Earlier turns, oldest first, so a follow-up ("and for buses?") can be
+    # understood. The browser keeps the conversation; the agent uses only the
+    # last few turns.
+    history: list[Turn] = Field(default_factory=list, max_length=20)
 
 
 class CheckRequest(BaseModel):

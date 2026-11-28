@@ -18,6 +18,8 @@ class IngestReport:
     empty: list[str] = field(default_factory=list)  # text published, nothing parsed out
     from_pdf: list[str] = field(default_factory=list)  # loaded from the PDF (no HTML)
     needs_ocr: list[str] = field(default_factory=list)  # PDF text unusable; skipped
+    skipped: int = 0  # listed but excluded (already stored)
+    retried: list[str] = field(default_factory=list)  # stale "missing" markers dropped
 
 
 def load_eurlex_documents(
@@ -27,14 +29,25 @@ def load_eurlex_documents(
     cache_dir: Path = DEFAULT_CACHE_DIR,
     hierarchy_path: Path = DEFAULT_CACHE_PATH,
     fetcher: Fetcher | None = None,
+    exclude: set[str] | None = None,
+    retry_missing_after_days: float | None = None,
 ) -> tuple[list[Document], IngestReport]:
+    """Load one year's acts. `exclude` skips acts already stored (before any
+    download or parsing); `retry_missing_after_days` asks again for acts
+    remembered as having no Greek text, once that answer is that old."""
     acts = list_acts(year, types)
     if limit is not None:
         acts = acts[:limit]
+    report = IngestReport(listed=len(acts))
+    if exclude:
+        acts = [act for act in acts if act.celex_id not in exclude]
+        report.skipped = report.listed - len(acts)
     hierarchy = load_hierarchy(hierarchy_path)
     fetcher = fetcher or Fetcher(cache_dir)
-    fetcher.prefetch([act.celex_id for act in acts])
-    report = IngestReport(listed=len(acts))
+    ids = [act.celex_id for act in acts]
+    if retry_missing_after_days is not None:
+        report.retried = fetcher.forget_missing(ids, older_than_days=retry_missing_after_days)
+    fetcher.prefetch(ids)
     documents: list[Document] = []
     for act in acts:
         html = fetcher.greek_html(act.celex_id)

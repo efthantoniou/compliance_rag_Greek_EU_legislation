@@ -137,9 +137,9 @@ async def search_endpoint(payload: SearchRequest, request: Request) -> SearchRes
     )
 
 
-def _sse_response(config, deps, prompt, kind) -> StreamingResponse:
+def _sse_response(config, deps, prompt, kind, conversation=()) -> StreamingResponse:
     return StreamingResponse(
-        prompted_sse_events(config, deps, prompt, kind),
+        prompted_sse_events(config, deps, prompt, kind, conversation=conversation),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -155,7 +155,7 @@ async def ask_endpoint(payload: AskRequest, request: Request) -> StreamingRespon
     config = request.app.state.config
     embedder = request.app.state.embedder
     deps = AgentDeps(config=config, embedder=embedder)
-    return _sse_response(config, deps, payload.question, "ask")
+    return _sse_response(config, deps, payload.question, "ask", conversation=payload.history)
 
 
 @router.post("/check")

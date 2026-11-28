@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   actStatus,
   activityMessage,
+  conversationHistory,
   documentsById,
   yearRangeProblem,
   healthSummary,
@@ -139,5 +140,29 @@ describe("yearRangeProblem", () => {
   it("explains a reversed or malformed range", () => {
     expect(yearRangeProblem("2010", "2000")).toBe("“From” must not be after “To”.");
     expect(yearRangeProblem("19", "")).toBe("Years have four digits, e.g. 1995.");
+  });
+});
+
+describe("conversationHistory", () => {
+  const turn = (question: string, answer: string, error: string | null = null) => ({
+    question,
+    answer,
+    error,
+  });
+
+  it("sends the answered turns, oldest first", () => {
+    expect(
+      conversationHistory([turn("Q1", "A1"), turn("Q2", ""), turn("Q3", "A3", "failed"), turn("Q4", "A4")])
+    ).toEqual([
+      { question: "Q1", answer: "A1" },
+      { question: "Q4", answer: "A4" },
+    ]);
+  });
+
+  it("caps the history at the 20 turns the API accepts", () => {
+    const turns = Array.from({ length: 25 }, (_, i) => turn(`Q${i}`, `A${i}`));
+    const history = conversationHistory(turns);
+    expect(history).toHaveLength(20);
+    expect(history[0].question).toBe("Q5");
   });
 });

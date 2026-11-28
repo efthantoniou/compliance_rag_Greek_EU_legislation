@@ -1,0 +1,12 @@
+[Unit]
+Description=Bring the Compliance RAG EUR-Lex corpus up to date
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO@
+ExecStart=@REPO@/scripts/eurlex_update.sh
+# A run takes a few minutes; anything near this means EUR-Lex is not answering.
+TimeoutStartSec=2h
+Nice=10

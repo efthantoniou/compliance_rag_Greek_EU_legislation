@@ -15,10 +15,12 @@ from agent.ingestion.embeddings import Embedder
 from agent.ingestion.eurlex import load_eurlex_documents
 from agent.ingestion.eurlex.compare import compare, multi_eurlex_rows, summary_lines
 from agent.ingestion.eurlex.fetch import Fetcher
-from agent.ingestion.eurlex.sparql import greek_pdf_items, list_acts
+from agent.ingestion.eurlex.sparql import greek_pdf_items, list_acts, list_statuses
+from agent.ingestion.eurlex.update import decade_prefixes, status_changes, update_years
 from agent.ingestion.loader import load_documents
 from agent.retrieval import SearchFilters, search
 from agent.storage.surreal import (
+    act_statuses,
     build_search_indexes,
     count_chunks,
     drop_search_indexes,
@@ -29,6 +31,7 @@ from agent.storage.surreal import (
     list_celex_ids,
     replace_documents,
     reset_schema,
+    set_in_force,
 )
 from config import load_config
 from evals.ground_truth import generate_ground_truth
@@ -121,6 +124,63 @@ def ingest_eurlex(year, types, limit, no_search_index):
     ensure_schema(config, search_indexes=not no_search_index)
     replace_documents(config, chunks, embeddings)
     click.echo(f"Ingest complete: {len(documents)} documents, {len(chunks)} chunks stored.")
+
+
+@cli.command(name="eurlex-update")
+@click.option("--years", default=2, show_default=True, type=int,
+              help="Re-list this year and the ones before it for new acts.")
+@click.option("--types", default="RLD", show_default=True)
+@click.option("--retry-missing-after", "retry_days", default=1.0, show_default=True,
+              type=float, help="Ask again for acts whose Greek text was missing this many days ago.")
+@click.option("--no-status", is_flag=True, help="Skip the in-force refresh.")
+def eurlex_update(years, types, retry_days, no_status):
+    """Bring the corpus up to date with EUR-Lex: add acts published since the
+    last run (only those not yet stored, so nothing is re-embedded), and
+    refresh which stored acts are still in force. Safe to rerun. Run it on
+    SURREALDB_DB=eurlex; scripts/eurlex_update.sh does, weekly."""
+    config = load_config()
+    stored = act_statuses(config)
+    click.echo(f"'{config.surrealdb_db}' holds {len(stored)} acts.")
+
+    new_documents = []
+    for year in update_years(years):
+        documents, report = load_eurlex_documents(
+            year, types, exclude=set(stored), retry_missing_after_days=retry_days
+        )
+        new_documents.extend(documents)
+        click.echo(
+            f"{year}: listed {report.listed}, already stored {report.skipped}, "
+            f"{report.loaded} new, still no Greek text {len(report.missing)} "
+            f"(asked again for {len(report.retried)}), nothing parsed {len(report.empty)}."
+        )
+    if new_documents:
+        embedder = Embedder.from_pretrained()
+        chunks = [
+            chunk for doc in new_documents for chunk in chunk_document(doc, embedder.count_tokens)
+        ]
+        embeddings = embedder.embed_passages([chunk.text for chunk in chunks])
+        ensure_schema(config)
+        replace_documents(config, chunks, embeddings)
+        added = ", ".join(d.celex_id for d in new_documents[:20])
+        click.echo(f"Added {len(new_documents)} new acts ({len(chunks)} chunks): {added}"
+                   f"{' ...' if len(new_documents) > 20 else ''}")
+    else:
+        click.echo("No new acts.")
+
+    if no_status:
+        return
+    remote: dict[str, bool] = {}
+    for prefix in decade_prefixes():
+        remote.update(list_statuses(prefix))
+    changes = status_changes(remote, stored)
+    for value, ids in changes.items():
+        set_in_force(config, ids, value)
+    repealed, revived = changes.get(False, []), changes.get(True, [])
+    click.echo(
+        f"In-force status: checked {len(remote)} acts; {len(repealed)} no longer in force"
+        f"{': ' + ', '.join(repealed[:20]) if repealed else ''}; "
+        f"{len(revived)} now in force{': ' + ', '.join(revived[:20]) if revived else ''}."
+    )
 
 
 @cli.command(name="drop-search-indexes")

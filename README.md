@@ -33,7 +33,13 @@ evals default to `compliance`. See [Which corpus evals search](#which-corpus-eva
   `[celex_id]` citations. If nothing relevant is retrieved, the agent says so rather
   than guessing. The agent sees each passage's act title, date and in-force status,
   and says so when it relies on an act that is no longer in force; the Sources list
-  shows the same title and status.
+  shows the same title and status. **Follow-up questions** work: Ask keeps a
+  conversation ("and for buses?", "is it still in force?"), each answer with its own
+  searches and sources, until you start a new one. The browser holds the conversation
+  and sends earlier turns with each question (`history` on `/api/ask`); the agent reads
+  the last 4, each earlier answer capped at 1,500 characters, rewrites the follow-up
+  into self-contained Greek searches, and answers only from passages retrieved for
+  the new question. Check stays single-document.
 - **Check** — paste a policy document; the agent extracts its topics and surfaces the
   closest matching regulation(s) for each. It surfaces relevant law only — it never
   declares a document compliant or non-compliant.
@@ -111,7 +117,7 @@ backend/                  # FastAPI app: routes, SSE streaming, schemas
 mcp_server/               # MCP server exposing the backend as tools (search/ask/check/labels/health)
 evals/                    # pydantic-evals dataset, evaluators, LLM judge, runner
 frontend/                 # Next.js UI
-scripts/                  # EUR-Lex bulk-load + SurrealDB compaction helpers
+scripts/                  # EUR-Lex bulk-load, weekly update (+ systemd timer), compaction
 tests/                    # pytest suite (unit + integration + backend)
 ```
 
@@ -205,6 +211,10 @@ done
 SURREALDB_DB=eurlex uv run python main.py build-search-indexes
 ```
 
+**Keeping it current.** `eurlex-update` adds acts published since the last run and
+refreshes which stored acts are still in force (see [Keeping the corpus
+current](#keeping-the-corpus-current)); a weekly timer runs it.
+
 PDF-only acts whose text layer is missing (they would need OCR) are skipped and
 counted in the ingest summary. Right after `build-search-indexes` on a large table,
 vector search can run 2–5 s for about an hour before settling to ~0.03 s.
@@ -257,6 +267,7 @@ python main.py eurlex-download [--from Y] [--to Y] [--workers 4]   # fill data/e
 python main.py eurlex-pdf [--from Y] [--to Y]  # Greek PDF text for acts with no HTML
 python main.py ingest-eurlex --year Y [--types RLD] [--limit N] [--no-search-index]
 python main.py eurlex-compare --year Y         # EUR-Lex vs MultiEURLEX: coverage, text, labels
+python main.py eurlex-update [--years 2] [--no-status]  # add new acts, refresh in-force status
 
 # Index and store maintenance
 python main.py drop-search-indexes [--force]   # remove HNSW + FTS indexes, keep chunks
@@ -275,6 +286,38 @@ Every command works on the database `SURREALDB_DB` names (default `compliance`),
 except the eval commands, which take `--db`. `ingest` calls `init-db` internally, so a
 standalone `init-db` is only needed to create or wipe the schema without re-embedding.
 Use `stats` to confirm the store is populated.
+
+### Keeping the corpus current
+
+`eurlex-update` (run on `SURREALDB_DB=eurlex`) does two things, and is safe to rerun:
+
+1. **New acts.** It re-lists this year and the previous one (EUROVOC tagging lags
+   publication, so acts can appear in the listing weeks late), skips every act already
+   stored, and downloads, embeds and stores only the rest. Acts EUR-Lex listed before
+   their Greek text was published are remembered as missing; once that answer is a day
+   old (`--retry-missing-after`), they are asked for again.
+2. **In-force status.** It reads the in-force flag of every act from EUR-Lex (one
+   status-only SPARQL query per decade, ~1–2 min) and updates stored acts whose status
+   changed, e.g. an old act repealed by a new one. An act EUR-Lex returns no flag for
+   keeps its stored status.
+
+`scripts/eurlex_update.sh` runs it in the backend image (so it runs the code the app
+serves: rebuild `backend` after code changes), embeds on CPU so it never competes with
+llama.cpp for GPU memory, and appends to `data/eurlex_logs/update.log`. A run with
+nothing new takes ~3–5 minutes.
+
+Run it weekly with a systemd user timer (Mondays 04:00, catching up after the machine
+was off):
+
+```bash
+scripts/systemd/install.sh            # install + enable the timer
+systemctl --user list-timers rag-eurlex-update.timer
+journalctl --user -u rag-eurlex-update.service   # last runs
+scripts/systemd/install.sh --remove   # uninstall
+```
+
+User timers run while you are logged in; to run them otherwise, enable lingering
+(`loginctl enable-linger $USER`).
 
 ### Store maintenance
 

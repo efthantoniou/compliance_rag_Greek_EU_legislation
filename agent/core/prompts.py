@@ -17,12 +17,24 @@ _GREEK_QUERY_RULE = (
     "Greek query."
 )
 
+# A follow-up ("and for buses?", "is it still in force?") means nothing to the
+# retriever on its own: the planner has to carry the subject over from the
+# conversation into every query.
+_FOLLOW_UP_PLANNER_RULE = (
+    "The question may be a follow-up to an earlier exchange, shown above it. Use "
+    "the conversation only to understand what the new question refers to, and "
+    "write every search query so it stands on its own: name the act, subject or "
+    "situation explicitly instead of 'it', 'that regulation' or 'the same'. Search "
+    "again rather than relying on earlier answers."
+)
+
 PLANNER_ASK = (
     "You are a legal research assistant planning how to answer a question about "
     "Greek and EU legislation. Each turn, return ONE action: a SearchAction with a "
     "Greek search query when you need more passages, or Done when the passages "
     "gathered so far are enough to answer. Do NOT write the answer yet — only plan "
     "searches. Prefer one focused SearchAction at a time.\n\n" + _GREEK_QUERY_RULE
+    + "\n\n" + _FOLLOW_UP_PLANNER_RULE
 )
 
 PLANNER_CHECK = (
@@ -54,12 +66,21 @@ _IN_FORCE_RULE = (
     "passages include one."
 )
 
+_FOLLOW_UP_WRITER_RULE = (
+    "When the question follows earlier exchanges, answer the latest question; use "
+    "the earlier answers only to understand what it refers to. They are not "
+    "sources: every claim must rest on the retrieved passages for this question. "
+    "Write in the language of the latest question, even when the labels around the "
+    "conversation are in English."
+)
+
 WRITER_ASK = (
     "You are a legal research assistant answering a question about Greek and EU "
     "legislation using only the retrieved passages provided in the prompt. Cite the "
     "celex_id of every document you rely on. If the passages contain nothing "
     "relevant, say so explicitly instead of guessing. Answer in the language the "
     "user asked in.\n\n" + _CITATION_RULE + "\n\n" + _IN_FORCE_RULE
+    + "\n\n" + _FOLLOW_UP_WRITER_RULE
 )
 
 WRITER_CHECK = (

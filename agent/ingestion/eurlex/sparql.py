@@ -81,6 +81,32 @@ def list_acts(year: int, types: str = "RLD", client: httpx.Client | None = None)
     return parse_acts(run_sparql(acts_query(year, types), client))
 
 
+def status_query(prefix: str) -> str:
+    """In-force flag of every act whose CELEX id starts with `prefix` (e.g.
+    "3200" for the 2000s). Status only: a decade answers in ~11 s, where the
+    full listing with titles and EUROVOC tags takes ~45 s per year."""
+    return f"""PREFIX cdm: <http://publications.europa.eu/ontology/cdm#>
+SELECT ?celex ?inforce WHERE {{
+  ?w cdm:resource_legal_id_celex ?celex ;
+     cdm:resource_legal_in-force ?inforce .
+  FILTER(STRSTARTS(STR(?celex), "{prefix}") && !CONTAINS(STR(?celex), "("))
+}}"""
+
+
+def parse_statuses(rows: list[dict[str, str]]) -> dict[str, bool]:
+    return {
+        row["celex"]: row["inforce"] in ("1", "true")
+        for row in rows
+        if "(" not in row["celex"]
+    }
+
+
+def list_statuses(prefix: str, client: httpx.Client | None = None) -> dict[str, bool]:
+    """celex id -> in force, for the acts under `prefix` that carry the flag.
+    Acts without it are absent, not False."""
+    return parse_statuses(run_sparql(status_query(prefix), client))
+
+
 # Manifestation types holding a downloadable PDF, best first. "pdfa1b" is the
 # archival scan with a Unicode text layer; plain "pdf" (1998-2001) sometimes
 # uses a legacy font (see pdf.py). "print" has no downloadable item.

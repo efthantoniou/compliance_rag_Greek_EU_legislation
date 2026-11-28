@@ -207,7 +207,7 @@ async def test_prompted_events_wires_agents_and_search(monkeypatch):
 async def test_prompted_sse_frames(monkeypatch):
     import backend.streaming as streaming_mod
 
-    async def fake_events(config, deps, user_prompt, kind):
+    async def fake_events(config, deps, user_prompt, kind, conversation=()):
         from agent.core.loop import ToolCall, Token
 
         yield ToolCall(query="q")
@@ -232,7 +232,7 @@ async def test_prompted_sse_frames(monkeypatch):
 async def test_prompted_sse_sanitizes_errors(monkeypatch):
     import backend.streaming as streaming_mod
 
-    async def boom(config, deps, user_prompt, kind):
+    async def boom(config, deps, user_prompt, kind, conversation=()):
         raise RuntimeError("secret internals")
         yield  # pragma: no cover
 
@@ -284,7 +284,7 @@ async def test_prompted_sse_tool_frame_lists_documents_with_snippets(monkeypatch
 
     import backend.streaming as streaming_mod
 
-    async def fake_events(config, deps, user_prompt, kind):
+    async def fake_events(config, deps, user_prompt, kind, conversation=()):
         from agent.core.loop import ToolCall
 
         yield ToolCall(
@@ -358,3 +358,84 @@ async def test_loop_tool_call_carries_act_metadata_per_document():
         "32009R0443": {"title": "Κανονισμός (ΕΚ) αριθ. 443/2009", "date": "2009-04-23",
                        "in_force": False},
     }
+
+
+class _Turn:
+    def __init__(self, question, answer):
+        self.question, self.answer = question, answer
+
+
+_AIR = _Turn(
+    "Τι αποζημίωση δικαιούται ο επιβάτης αν ακυρωθεί η πτήση;",
+    "250, 400 ή 600 ευρώ ανάλογα με την απόσταση [32004R0261].",
+)
+
+
+def test_format_conversation_keeps_recent_turns_and_caps_answers():
+    from agent.core.loop import MAX_ANSWER_CHARS, MAX_TURNS, format_conversation
+
+    turns = [_Turn(f"Q{i}", "α" * (MAX_ANSWER_CHARS + 100)) for i in range(MAX_TURNS + 2)]
+    text = format_conversation(turns)
+
+    assert "Q0" not in text and "Q1" not in text  # only the last MAX_TURNS
+    assert f"Q{MAX_TURNS + 1}" in text
+    assert "α" * MAX_ANSWER_CHARS + "…" in text and "α" * (MAX_ANSWER_CHARS + 1) not in text
+    assert format_conversation([]) == ""
+
+
+@pytest.mark.anyio
+async def test_follow_up_shows_the_conversation_to_planner_and_writer():
+    from agent.core.loop import run_prompted
+
+    planner = _FakePlanner([Done()])
+    writer = _FakeWriter(["ok"])
+    await _drain(run_prompted(
+        planner, writer, lambda q, k: [], "Και για τα λεωφορεία;", max_search_iters=5,
+        conversation=[_AIR],
+    ))
+
+    planner_input = planner.prompts[0]
+    assert _AIR.question in planner_input and "[32004R0261]" in planner_input
+    # The new question comes last, so it is what the planner acts on.
+    assert planner_input.rstrip().endswith("Και για τα λεωφορεία;")
+    assert _AIR.question in writer.prompt
+    assert writer.prompt.index(_AIR.question) < writer.prompt.index("Και για τα λεωφορεία;")
+
+
+@pytest.mark.anyio
+async def test_first_question_reaches_the_planner_unchanged():
+    from agent.core.loop import run_prompted
+
+    planner = _FakePlanner([Done()])
+    await _drain(run_prompted(planner, _FakeWriter(["ok"]), lambda q, k: [], "Q?", max_search_iters=5))
+
+    assert planner.prompts[0] == "Q?"
+
+
+def test_ask_prompts_explain_follow_ups():
+    from agent.core import prompts
+
+    assert "follow-up" in prompts.PLANNER_ASK
+    # Earlier answers give context; only this turn's passages are evidence.
+    assert "earlier answers" in prompts.WRITER_ASK
+    # Seen 2026-11-28: a Greek follow-up after a Greek exchange answered in English.
+    assert "language of the latest question" in prompts.WRITER_ASK
+
+
+@pytest.mark.anyio
+async def test_prompted_sse_passes_the_conversation_through(monkeypatch):
+    import backend.streaming as streaming_mod
+
+    seen = {}
+
+    async def fake_events(config, deps, user_prompt, kind, conversation=()):
+        seen["conversation"] = conversation
+        return
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(streaming_mod, "prompted_events", fake_events)
+    [f async for f in streaming_mod.prompted_sse_events(
+        config=object(), deps=object(), prompt="u", kind="ask", conversation=[_AIR]
+    )]
+
+    assert seen["conversation"] == [_AIR]

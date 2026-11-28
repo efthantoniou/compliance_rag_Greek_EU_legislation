@@ -222,6 +222,25 @@ def list_celex_ids(config: Config) -> list[str]:
     return sorted(row["celex_id"] for row in rows)
 
 
+def act_statuses(config: Config) -> dict[str, bool | None]:
+    """celex_id -> stored in-force flag, one row per act (its first chunk)."""
+    rows = _run_query(config, f"SELECT celex_id, in_force FROM {TABLE} WHERE chunk_index = 0;")
+    return {row["celex_id"]: row.get("in_force") for row in rows}
+
+
+_UPDATE_BATCH_SIZE = 500
+
+
+def set_in_force(config: Config, celex_ids: list[str], value: bool) -> None:
+    """Set the in-force flag on every chunk of the given acts."""
+    for i in range(0, len(celex_ids), _UPDATE_BATCH_SIZE):
+        _run_query(
+            config,
+            f"UPDATE {TABLE} SET in_force = $value WHERE celex_id IN $ids;",
+            {"value": value, "ids": celex_ids[i : i + _UPDATE_BATCH_SIZE]},
+        )
+
+
 def chunks_by_celex(config: Config, celex_id: str, limit: int = 20) -> list[dict]:
     sql = (
         f"SELECT {_CHUNK_FIELDS} FROM {TABLE} "

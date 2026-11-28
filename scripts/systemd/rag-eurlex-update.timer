@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly EUR-Lex corpus update for Compliance RAG
+
+[Timer]
+# Monday morning; Persistent catches up on the next boot if the machine was off.
+OnCalendar=Mon *-*-* 04:00:00
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

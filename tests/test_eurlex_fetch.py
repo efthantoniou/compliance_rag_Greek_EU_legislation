@@ -146,3 +146,25 @@ def test_multiple_choices_follows_the_first_document(tmp_path):
     second = client.request.call_args_list[1]
     assert second.args[1] == "http://x/m/DOC_1"
     assert second.kwargs["headers"]["Accept"] == "application/xhtml+xml"
+
+
+def test_forget_missing_drops_only_old_html_markers_of_the_given_acts(tmp_path):
+    import os
+    import time
+
+    old = time.time() - 3 * 86400
+    for name in ("NEW1.missing", "OLD1.missing", "OLD2.missing", "OLD1.pdf.missing"):
+        (tmp_path / name).touch()
+    for name in ("OLD1.missing", "OLD2.missing", "OLD1.pdf.missing"):
+        os.utime(tmp_path / name, (old, old))
+
+    forgotten = Fetcher(tmp_path, MagicMock(), delay=0).forget_missing(
+        ["NEW1", "OLD1", "ABSENT"], older_than_days=1
+    )
+
+    # NEW1 was marked too recently to retry; OLD2 was not asked about; the
+    # PDF marker belongs to eurlex-pdf and stays.
+    assert forgotten == ["OLD1"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "NEW1.missing", "OLD1.pdf.missing", "OLD2.missing",
+    ]

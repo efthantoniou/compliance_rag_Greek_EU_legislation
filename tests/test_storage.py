@@ -323,3 +323,28 @@ def test_search_without_filters_adds_no_conditions(search_fn, arg):
     sql = mock_query.call_args.args[1]
     assert "labels" not in sql.split("WHERE", 1)[1]
     assert "in_force !=" not in sql and "$date_from" not in sql
+
+
+def test_act_statuses_reads_one_row_per_act():
+    from agent.storage.surreal import act_statuses
+
+    rows = [{"celex_id": "A", "in_force": True}, {"celex_id": "B"}]
+    with patch("agent.storage.surreal._run_query", return_value=rows) as mock_query:
+        statuses = act_statuses(_fake_config())
+
+    assert "chunk_index = 0" in mock_query.call_args.args[1]
+    assert statuses == {"A": True, "B": None}
+
+
+def test_set_in_force_updates_every_chunk_of_the_acts_in_batches():
+    from agent.storage.surreal import set_in_force
+
+    ids = [f"A{i}" for i in range(1201)]
+    with patch("agent.storage.surreal._run_query") as mock_query:
+        set_in_force(_fake_config(), ids, False)
+
+    calls = mock_query.call_args_list
+    assert len(calls) == 3  # 500 + 500 + 201
+    sql, query_vars = calls[0].args[1], calls[0].args[2]
+    assert "UPDATE chunk SET in_force = $value WHERE celex_id IN $ids" in sql
+    assert query_vars["value"] is False and len(query_vars["ids"]) == 500
