@@ -27,6 +27,7 @@ async def test_search_legislation_requests_a_page_and_says_where_it_is():
         assert request.url.path == "/api/search"
         assert json.loads(request.content) == {
             "query": "tax", "page": 2, "page_size": 1, "label": None,
+            "in_force_only": True, "year_from": None, "year_to": None,
         }
         return httpx.Response(
             200,
@@ -43,6 +44,9 @@ async def test_search_legislation_requests_a_page_and_says_where_it_is():
                         "text": "alpha",
                         "score": 0.91,
                         "matches": 3,
+                        "title": "Οδηγία 2006/112/ΕΚ",
+                        "date": "2006-11-28",
+                        "in_force": False,
                     }
                 ],
             },
@@ -53,8 +57,20 @@ async def test_search_legislation_requests_a_page_and_says_where_it_is():
 
     assert result.startswith("Results 2-2 of 3 (page 2 of 3).")
     assert "[2] celex_id=A1 matching_passages=3" in result
+    assert "Οδηγία 2006/112/ΕΚ (2006-11-28; NO LONGER IN FORCE)" in result
     assert "φορολογία" in result
     assert "alpha" in result
+
+
+@pytest.mark.anyio
+async def test_search_legislation_passes_filters():
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert (body["in_force_only"], body["year_from"], body["year_to"]) == (False, 1990, 2000)
+        return httpx.Response(200, json={"results": []})
+
+    with patch("mcp_server.server._client", lambda: _mock_client(handler)):
+        await server.search_legislation("x", in_force_only=False, year_from=1990, year_to=2000)
 
 
 @pytest.mark.anyio

@@ -13,19 +13,27 @@ import {
 } from "@/components/empty-state";
 import { Pagination } from "@/components/pagination";
 import { gateQuery, type QueryGate } from "@/lib/query-language";
+import { yearRangeProblem } from "@/lib/display";
 
 // Mirrors Config.retrieval_min_score on the backend; used only to explain a
 // refusal the API already decided on, never to re-filter here.
 const MIN_SCORE = 0.55;
 const PAGE_SIZE = 10;
 
+// The filters a search runs with. Years are the raw field text ("" = no bound).
+type Filters = { label: string; inForceOnly: boolean; yearFrom: string; yearTo: string };
+
 // What the results on screen were searched with. Paging re-asks the same
-// question, even if the input has been edited since.
-type Searched = { query: string; label: string };
+// question, even if the inputs have been edited since.
+type Searched = { query: string } & Filters;
 
 export default function SearchView() {
   const [query, setQuery] = useState("");
   const [label, setLabel] = useState(""); // selected level_1 domain id ("" = all)
+  // Compliance work wants current law, so repealed acts are hidden by default.
+  const [inForceOnly, setInForceOnly] = useState(true);
+  const [yearFrom, setYearFrom] = useState("");
+  const [yearTo, setYearTo] = useState("");
   const [domains, setDomains] = useState<Concept[]>([]);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -53,14 +61,15 @@ export default function SearchView() {
     };
   }, []);
 
-  const canSearch = query.trim().length > 0 && !loading;
+  const yearProblem = yearRangeProblem(yearFrom, yearTo);
+  const canSearch = query.trim().length > 0 && !loading && yearProblem === null;
 
   async function runSearch(
     override?: string,
-    target: { page: number; label: string } = { page: 1, label }
+    target: { page: number } & Filters = { page: 1, label, inForceOnly, yearFrom, yearTo }
   ) {
     const q = (override ?? query).trim();
-    if (!q || loading) return;
+    if (!q || loading || yearRangeProblem(target.yearFrom, target.yearTo)) return;
 
     // Don't spend a retrieval pass on a query the corpus cannot match.
     const verdict = gateQuery(q);
@@ -87,6 +96,9 @@ export default function SearchView() {
           page: target.page,
           page_size: PAGE_SIZE,
           label: target.label || null,
+          in_force_only: target.inForceOnly,
+          year_from: target.yearFrom ? Number(target.yearFrom) : null,
+          year_to: target.yearTo ? Number(target.yearTo) : null,
         }),
         signal: controller.signal,
       });
@@ -96,7 +108,13 @@ export default function SearchView() {
       setTopScore(data.top_score ?? null);
       setTotal(data.total ?? data.results.length);
       setPage(target.page);
-      setSearched({ query: q, label: target.label });
+      setSearched({
+        query: q,
+        label: target.label,
+        inForceOnly: target.inForceOnly,
+        yearFrom: target.yearFrom,
+        yearTo: target.yearTo,
+      });
       if (target.page > 1 || page > 1) {
         // A new page replaced the list: move focus (and the view) to its top
         // so keyboard and screen-reader users land on the new results.
@@ -161,6 +179,51 @@ export default function SearchView() {
             ))}
           </select>
         </div>
+        <fieldset className="space-y-1.5">
+          <legend className="field-label">Status and date of the act</legend>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <label className="flex min-h-11 items-center gap-2 font-ui text-sm">
+              <input
+                type="checkbox"
+                checked={inForceOnly}
+                onChange={(e) => setInForceOnly(e.target.checked)}
+                className="size-4 accent-foreground"
+              />
+              In force only
+            </label>
+            <div className="flex items-center gap-2 font-ui text-sm">
+              <label htmlFor="year-from">From</label>
+              <Input
+                id="year-from"
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="1958"
+                value={yearFrom}
+                onChange={(e) => setYearFrom(e.target.value.trim())}
+                aria-invalid={yearProblem !== null}
+                aria-describedby={yearProblem ? "year-problem" : undefined}
+                className="min-h-11 w-20"
+              />
+              <label htmlFor="year-to">to</label>
+              <Input
+                id="year-to"
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="2026"
+                value={yearTo}
+                onChange={(e) => setYearTo(e.target.value.trim())}
+                aria-invalid={yearProblem !== null}
+                aria-describedby={yearProblem ? "year-problem" : undefined}
+                className="min-h-11 w-20"
+              />
+            </div>
+          </div>
+          {yearProblem && (
+            <p id="year-problem" className="font-ui text-[13px] text-muted-foreground">
+              {yearProblem}
+            </p>
+          )}
+        </fieldset>
       </Composer>
       {error && (
         <p role="alert" className="text-sm text-destructive">
@@ -182,7 +245,10 @@ export default function SearchView() {
                 pageSize={PAGE_SIZE}
                 total={total}
                 disabled={loading}
-                onPage={(p) => runSearch(searched.query, { page: p, label: searched.label })}
+                onPage={(p) => {
+                  const { query: q, ...filters } = searched;
+                  runSearch(q, { page: p, ...filters });
+                }}
               />
             </div>
           )}
@@ -200,7 +266,8 @@ export default function SearchView() {
             <SearchNoResults
               query={searched.query}
               domains={domains}
-              filtered={searched.label !== ""}
+              filtered={searched.label !== "" || !!searched.yearFrom || !!searched.yearTo}
+              inForceOnly={searched.inForceOnly}
               topScore={topScore}
               threshold={MIN_SCORE}
             />

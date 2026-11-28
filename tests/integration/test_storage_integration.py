@@ -2,7 +2,13 @@ import pytest
 
 from config import Config
 from models import Chunk
-from agent.storage.surreal import fts_search, insert_chunks, reset_schema, vector_search
+from agent.storage.surreal import (
+    SearchFilters,
+    fts_search,
+    insert_chunks,
+    reset_schema,
+    vector_search,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -57,10 +63,30 @@ def test_vector_search_respects_label_filter():
     insert_chunks(config, chunks, embeddings)
 
     query_embedding = [1.0, 0.0] + [0.0] * 766
-    results = vector_search(config, query_embedding, top_k=5, label_filter="100160")
+    results = vector_search(
+        config, query_embedding, top_k=5, filters=SearchFilters(label="100160")
+    )
 
     assert len(results) == 1
     assert results[0]["celex_id"] == "A2"
+
+
+def test_vector_search_in_force_and_year_filters():
+    config = _test_config()
+    reset_schema(config)
+    chunks = [
+        Chunk(text="repealed", celex_id="OLD", labels=[], date="1991-02-04", in_force=False),
+        Chunk(text="current", celex_id="NEW", labels=[], date="2004-02-11", in_force=True),
+        Chunk(text="unknown status", celex_id="UNK", labels=[], date="2004-06-01"),
+    ]
+    insert_chunks(config, chunks, [[1.0, 0.0] + [0.0] * 766] * 3)
+    query = [1.0, 0.0] + [0.0] * 766
+
+    in_force = vector_search(config, query, top_k=5, filters=SearchFilters(in_force_only=True))
+    since_2000 = vector_search(config, query, top_k=5, filters=SearchFilters(year_from=2000))
+
+    assert {r["celex_id"] for r in in_force} == {"NEW", "UNK"}
+    assert {r["celex_id"] for r in since_2000} == {"NEW", "UNK"}
 
 
 def test_fts_search_finds_matching_chunk():

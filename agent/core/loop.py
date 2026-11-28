@@ -34,6 +34,33 @@ class ToolCall:
     query: str
     celex_ids: list[str] = field(default_factory=list)
     snippets: dict[str, str] = field(default_factory=dict)  # celex_id -> best chunk preview
+    # celex_id -> {"title", "date", "in_force"}, so the UI can name each act
+    acts: dict[str, dict] = field(default_factory=dict)
+
+
+def _acts(chunks: list) -> dict[str, dict]:
+    return {
+        c.celex_id: {"title": c.title, "date": c.date, "in_force": c.in_force}
+        for c in chunks
+    }
+
+
+_STATUS = {True: "in force", False: "NO LONGER IN FORCE"}
+
+
+def act_header(chunk) -> str:
+    """`[celex_id] title (date; status)` — what the models see above a passage,
+    so they can name the act and tell repealed law from current law. Rows
+    without metadata (MultiEURLEX) get the bare `[celex_id]`."""
+    details = "; ".join(
+        part for part in (chunk.date, _STATUS.get(chunk.in_force)) if part
+    )
+    header = f"[{chunk.celex_id}]"
+    if chunk.title:
+        header += f" {chunk.title}"
+    if details:
+        header += f" ({details})"
+    return header
 
 
 def _snippets(chunks: list) -> dict[str, str]:
@@ -53,13 +80,13 @@ class Token:
 def _planner_feedback(query: str, chunks: list) -> str:
     if not chunks:
         return f"Search for '{query}' returned no results."
-    lines = "\n".join(f"[{c.celex_id}] {c.text[:200]}" for c in chunks)
+    lines = "\n".join(f"{act_header(c)}\n{c.text[:200]}" for c in chunks)
     return f"Results for '{query}':\n{lines}\n\nDecide the next action."
 
 
 def format_writer_prompt(user_prompt: str, chunks: list) -> str:
     if chunks:
-        context = "\n\n".join(f"[{c.celex_id}] {c.text}" for c in chunks)
+        context = "\n\n".join(f"{act_header(c)}\n{c.text}" for c in chunks)
     else:
         context = "(no relevant passages were retrieved)"
     return f"Question/Document:\n{user_prompt}\n\nRetrieved passages:\n{context}"
@@ -94,6 +121,7 @@ async def run_prompted(
             query=action.query,
             celex_ids=[c.celex_id for c in chunks],
             snippets=_snippets(chunks),
+            acts=_acts(chunks),
         )
         next_input = _planner_feedback(action.query, chunks)
 

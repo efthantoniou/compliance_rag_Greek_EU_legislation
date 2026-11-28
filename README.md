@@ -31,15 +31,19 @@ evals default to `compliance`. See [Which corpus evals search](#which-corpus-eva
 
 - **Ask** — natural-language questions about Greek/EU legislation, answered with
   `[celex_id]` citations. If nothing relevant is retrieved, the agent says so rather
-  than guessing.
+  than guessing. The agent sees each passage's act title, date and in-force status,
+  and says so when it relies on an act that is no longer in force; the Sources list
+  shows the same title and status.
 - **Check** — paste a policy document; the agent extracts its topics and surfaces the
   closest matching regulation(s) for each. It surfaces relevant law only — it never
   declares a document compliant or non-compliant.
 - **Search** — raw hybrid retrieval, no LLM, for inspecting what the index returns.
   Only passages the reranker scores at **0.55 or higher** count. Each document is shown
-  **once**, with its best passage, its relevance as a percentage (e.g. `relevance 92%`)
-  and how many of its passages matched, best first, **10 per page**; a query with
-  nothing above the bar gets an explicit refusal.
+  **once**, with its official title, whether it is **still in force**, its best passage,
+  its relevance as a percentage (e.g. `relevance 92%`) and how many of its passages
+  matched, best first, **10 per page**; a query with nothing above the bar gets an
+  explicit refusal. Filters: EUROVOC domain, **in force only** (on by default; acts of
+  unknown status stay in) and a **year range** by the act's date.
 - **Evaluate** — generate ground-truth Q&A from the corpus and score the RAG against
   it with deterministic retrieval metrics, and diff runs against a baseline.
 
@@ -259,8 +263,7 @@ python main.py drop-search-indexes [--force]   # remove HNSW + FTS indexes, keep
 python main.py build-search-indexes            # build missing indexes, one at a time
 python main.py copy-db --to-url ws://HOST:8000/rpc  # copy all chunks to another SurrealDB
 
-python main.py search "φορολογία ακινήτων"     # raw hybrid retrieval, no LLM
-python main.py search "φορολογία ακινήτων"     # raw hybrid retrieval, no LLM
+python main.py search "φορολογία ακινήτων" [--in-force-only] [--year-from Y] [--year-to Y]  # no LLM
 python main.py ask "Ποιες είναι οι υποχρεώσεις;"  # agent answer with citations
 python main.py check policy.txt                # surface relevant law for a document
 python main.py eval-generate --sample 5 --seed 42   # make ground-truth Q&A [--db D]
@@ -312,8 +315,9 @@ Per case it reports:
 
 | Kind | Name | Source |
 |------|------|--------|
-| assertion | `retrieval_hit`, `hit@1` | ground-truth `celex_id` among / first in retrieved sources |
-| score | `reciprocal_rank` | 1 / rank of the ground-truth document (0 if missed) |
+| assertion | `retrieval_hit`, `hit@1` | a relevant act (`celex_id` or `also_relevant`) among / first in retrieved sources |
+| score | `reciprocal_rank` | 1 / rank of the first relevant act (0 if missed) |
+| assertion | `primary_hit` | the case's own `celex_id` among retrieved sources |
 | assertion | `greek_queries` | every planner search query is Greek script (the corpus and reranker are Greek-only) |
 | score | `factual_correctness`, `completeness`, `citation_quality`, `no_hedging` | LLM judge |
 | label | `verdict` | LLM judge (`correct` / `partially_correct` / `incorrect`, notes as reason) |
@@ -330,6 +334,20 @@ run one, swap `LLAMACPP_MODEL_FILE` and restart `llama`, run the other with
 `JUDGE_LLAMACPP_MODEL` point at a separate, fixed judge server, the judge swaps along
 with the RAG model; the comparison then warns that judge scores are not comparable,
 and only the deterministic checks should be trusted.
+
+**The EUR-Lex eval set.** `eval_data/ground_truth_eurlex.yaml` holds 11 hand-written
+questions (air passengers, car CO2, GMO labelling, professional qualifications, money
+laundering, display-screen work, GDPR erasure, working time, consumer withdrawal,
+product liability, package travel). Each expected answer is grounded in the stored
+text of its act. A case names the act the answer rests on (`celex_id`) and, where
+several acts answer it, the others (`also_relevant`: an amending act, a successor or
+predecessor). Retrieving any of them counts for `retrieval_hit` / `hit@1` /
+`reciprocal_rank`; `primary_hit` reports whether the main act itself was retrieved.
+Run it against the full corpus:
+
+```bash
+python main.py eval-run --ground-truth eval_data/ground_truth_eurlex.yaml --db eurlex --name eurlex-baseline
+```
 
 <a id="which-corpus-evals-search"></a>**Which corpus evals search.** Ground truth is generated from the MultiEURLEX corpus in
 the `compliance` database, and saved reports were scored against it, so `eval-generate`
@@ -423,7 +441,8 @@ uv run pytest -m integration  # requires a live SurrealDB at SURREALDB_URL
 ## Notes
 
 - **Sources & labels** — EUR-Lex acts come with their title, date and in-force status
-  (stored on every chunk, not yet shown in the UI) and EUROVOC descriptors, mapped to
+  (stored on every chunk; shown in the UI, given to the agent, and filterable in
+  Search) and EUROVOC descriptors, mapped to
   the same three levels MultiEURLEX uses (level_1 domains, level_2 microthesauri,
   level_3 concepts) via the EUROVOC hierarchy cached in `data/eurovoc_hierarchy.json`.
   MultiEURLEX rows (`nlpaueb/multi_eurlex`, Greek `el`) carry the labels but no title or

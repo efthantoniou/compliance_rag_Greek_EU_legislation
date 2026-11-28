@@ -1,6 +1,7 @@
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 
 from surrealdb import Surreal
 
@@ -229,17 +230,47 @@ def chunks_by_celex(config: Config, celex_id: str, limit: int = 20) -> list[dict
     return _run_query(config, sql, {"celex_id": celex_id})
 
 
+@dataclass(frozen=True)
+class SearchFilters:
+    """Restrictions applied inside both the vector and the full-text query."""
+
+    label: str | None = None  # EUROVOC level_1 domain id
+    # Drop acts known to be repealed or expired. Acts whose status is unknown
+    # (MultiEURLEX rows, a few EUR-Lex ones) stay in.
+    in_force_only: bool = False
+    year_from: int | None = None  # by the act's date, inclusive
+    year_to: int | None = None
+
+
+def _filter_sql(filters: SearchFilters | None) -> tuple[str, dict]:
+    """` AND ...` conditions and their query variables. Dates are ISO strings,
+    so a year range is a string range; rows without a date fall outside it."""
+    if filters is None:
+        return "", {}
+    sql, query_vars = "", {}
+    if filters.label is not None:
+        sql += " AND $label IN labels"
+        query_vars["label"] = filters.label
+    if filters.in_force_only:
+        sql += " AND in_force != false"
+    if filters.year_from is not None:
+        sql += " AND date >= $date_from"
+        query_vars["date_from"] = f"{filters.year_from:04d}-01-01"
+    if filters.year_to is not None:
+        sql += " AND date <= $date_to"
+        query_vars["date_to"] = f"{filters.year_to:04d}-12-31"
+    return sql, query_vars
+
+
 def fts_search(
     config: Config,
     query_text: str,
     top_k: int,
-    label_filter: str | None = None,
+    filters: SearchFilters | None = None,
 ) -> list[dict]:
-    where = "text @1@ $q"
-    query_vars: dict = {"q": query_text}
-    if label_filter is not None:
-        where += " AND $label IN labels"
-        query_vars["label"] = label_filter
+    conditions, filter_vars = _filter_sql(filters)
+    where = "text @1@ $q" + conditions
+    query_vars: dict = {"q": query_text, **filter_vars}
     sql = (
         f"SELECT id, {_CHUNK_FIELDS}, "
         f"search::score(1) AS score "
@@ -256,15 +287,13 @@ def vector_search(
     config: Config,
     query_embedding: list[float],
     top_k: int,
-    label_filter: str | None = None,
+    filters: SearchFilters | None = None,
 ) -> list[dict]:
     # HNSW returns at most ef neighbours: keep ef >= k or results get capped.
     ef = max(_HNSW_EF, int(top_k))
-    where = f"embedding <|{int(top_k)},{ef}|> $vec"
-    query_vars: dict = {"vec": query_embedding}
-    if label_filter is not None:
-        where += " AND $label IN labels"
-        query_vars["label"] = label_filter
+    conditions, filter_vars = _filter_sql(filters)
+    where = f"embedding <|{int(top_k)},{ef}|> $vec" + conditions
+    query_vars: dict = {"vec": query_embedding, **filter_vars}
     sql = (
         f"SELECT id, {_CHUNK_FIELDS}, "
         f"vector::distance::knn() AS distance "

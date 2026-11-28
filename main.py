@@ -17,7 +17,7 @@ from agent.ingestion.eurlex.compare import compare, multi_eurlex_rows, summary_l
 from agent.ingestion.eurlex.fetch import Fetcher
 from agent.ingestion.eurlex.sparql import greek_pdf_items, list_acts
 from agent.ingestion.loader import load_documents
-from agent.retrieval import search
+from agent.retrieval import SearchFilters, search
 from agent.storage.surreal import (
     build_search_indexes,
     count_chunks,
@@ -273,16 +273,25 @@ def stats():
 @click.argument("query")
 @click.option("--top-k", default=5, type=int)
 @click.option("--label", default=None, type=str)
-def search_command(query, top_k, label):
+@click.option("--in-force-only", is_flag=True, help="Leave out acts known to be repealed.")
+@click.option("--year-from", default=None, type=int)
+@click.option("--year-to", default=None, type=int)
+def search_command(query, top_k, label, in_force_only, year_from, year_to):
     config = load_config()
     embedder = Embedder.from_pretrained()
-    results = search(config, embedder, query, top_k=top_k, label_filter=label)
+    filters = SearchFilters(
+        label=label, in_force_only=in_force_only, year_from=year_from, year_to=year_to
+    )
+    results = search(config, embedder, query, top_k=top_k, filters=filters)
     if not results:
         click.echo("No relevant passages found.")
         return
     for i, chunk in enumerate(results, start=1):
         domains = ", ".join(c["el"] for c in eurovoc.concepts(chunk.labels))
-        click.echo(f"\n[{i}] celex_id={chunk.celex_id} [{domains}]")
+        status = {True: "in force", False: "not in force"}.get(chunk.in_force, "status unknown")
+        click.echo(f"\n[{i}] celex_id={chunk.celex_id} ({chunk.date or 'no date'}, {status}) [{domains}]")
+        if chunk.title:
+            click.echo(chunk.title)
         click.echo(chunk.text[:300])
 
 

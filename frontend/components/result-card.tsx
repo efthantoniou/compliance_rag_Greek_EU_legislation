@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ActStatus } from "@/components/act-status";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { describeCelex, eurLexUrl } from "@/lib/celex";
@@ -17,6 +18,10 @@ export type SearchResult = {
   text: string;
   score?: number | null; // cross-encoder relevance in [0, 1] of the best passage
   matches?: number; // how many of the document's passages matched (each document shows once)
+  // Act metadata from EUR-Lex; empty/null for MultiEURLEX rows.
+  title?: string;
+  date?: string | null;
+  in_force?: boolean | null;
 };
 
 // A full chunk is ~1,500 characters. Collapsed, a passage shows ~8 lines (about
@@ -57,6 +62,7 @@ export function ResultCard({ result }: { result: SearchResult }) {
             {description && (
               <span className="font-ui text-[13px] text-muted-foreground">{description}</span>
             )}
+            <ActStatus inForce={result.in_force} />
           </div>
           {score && (
             <span className="flex shrink-0 flex-col items-end text-muted-foreground">
@@ -77,6 +83,16 @@ export function ResultCard({ result }: { result: SearchResult }) {
             </span>
           )}
         </div>
+        {result.title && (
+          // The act's official title names it in words; three lines covers
+          // most, and the full title is on hover.
+          <p
+            className="line-clamp-3 max-w-[66ch] text-[15px] leading-[1.5]"
+            title={result.title}
+          >
+            {result.title}
+          </p>
+        )}
         {result.labels.length > 0 && (
           <p className="font-ui text-[13px] leading-normal text-muted-foreground">
             {result.labels.map(conceptLabel).join(", ")}

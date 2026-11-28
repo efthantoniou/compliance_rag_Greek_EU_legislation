@@ -1,4 +1,12 @@
-export type RetrievedDocument = { celex_id: string; snippet: string };
+// One act a search returned. title/date/in_force come from EUR-Lex; acts
+// without that metadata (MultiEURLEX rows) leave them empty or null.
+export type RetrievedDocument = {
+  celex_id: string;
+  snippet: string;
+  title?: string;
+  date?: string | null; // ISO date of the act
+  in_force?: boolean | null;
+};
 
 export type SseEvent =
   | { type: "status"; data: { phase: string } }

@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class SearchRequest(BaseModel):
@@ -8,6 +8,16 @@ class SearchRequest(BaseModel):
     page: int = Field(1, ge=1)
     page_size: int = Field(10, ge=1, le=50)
     label: str | None = None
+    # Compliance work wants current law, so repealed acts are hidden unless asked for.
+    in_force_only: bool = True
+    year_from: int | None = Field(None, ge=1900, le=2100)
+    year_to: int | None = Field(None, ge=1900, le=2100)
+
+    @model_validator(mode="after")
+    def _years_in_order(self) -> "SearchRequest":
+        if self.year_from is not None and self.year_to is not None and self.year_from > self.year_to:
+            raise ValueError("year_from must not be after year_to")
+        return self
 
 
 class Concept(BaseModel):
@@ -27,6 +37,10 @@ class SearchResult(BaseModel):
     # How many of the document's passages cleared the threshold (search shows
     # each document once, with its best passage).
     matches: int = 1
+    # Act metadata from EUR-Lex; empty/None for MultiEURLEX rows.
+    title: str = ""
+    date: str | None = None  # ISO date of the act
+    in_force: bool | None = None
 
 
 # How much the corpus actually had to say. Search only shows results at or above

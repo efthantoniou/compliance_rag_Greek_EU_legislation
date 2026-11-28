@@ -8,6 +8,7 @@ import { Composer } from "@/components/composer";
 import { RetrievalTrace, type TraceStep } from "@/components/retrieval-trace";
 import { Sources } from "@/components/sources";
 import { citedCelexIds, linkifyCelexCitations } from "@/lib/celex";
+import { documentsById } from "@/lib/display";
 import { parseSse } from "@/lib/sse";
 import { ExternalLink, SnippetContext } from "@/components/external-link";
 import { AskEmpty } from "@/components/empty-state";
@@ -25,13 +26,13 @@ export default function AskView() {
   // across mode switches, so this is leaving the page).
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // celex_id -> first snippet seen across this run's searches.
-  const snippets = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const step of searches)
-      for (const d of step.documents) if (!map.has(d.celex_id)) map.set(d.celex_id, d.snippet);
-    return map;
-  }, [searches]);
+  // celex_id -> first sighting of each act across this run's searches (its
+  // snippet for citation previews, its title and status for Sources).
+  const documents = useMemo(() => documentsById(searches), [searches]);
+  const snippets = useMemo(
+    () => new Map([...documents].map(([id, d]) => [id, d.snippet])),
+    [documents]
+  );
 
   const canAsk = question.trim().length > 0 && !busy;
 
@@ -112,7 +113,7 @@ export default function AskView() {
           </SnippetContext.Provider>
         </div>
       )}
-      {!busy && answer && <Sources ids={citedCelexIds(answer)} snippets={snippets} />}
+      {!busy && answer && <Sources ids={citedCelexIds(answer)} documents={documents} />}
       {!busy && !error && !answer && phase === null && <AskEmpty />}
     </div>
   );

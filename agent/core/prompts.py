@@ -44,12 +44,22 @@ _CITATION_RULE = (
     "bracket, e.g. [32004R2230] άρθρο 3."
 )
 
+# Each passage is headed `[celex_id] title (date; status)`. EUR-Lex marks acts
+# that were repealed or expired; citing one as current law is the costliest
+# mistake a compliance answer can make.
+_IN_FORCE_RULE = (
+    "Each passage is headed by its act's celex_id, title, date and status. If you "
+    "rely on an act marked NO LONGER IN FORCE, say explicitly that it is no longer "
+    "in force, and prefer an act in force that covers the same point when the "
+    "passages include one."
+)
+
 WRITER_ASK = (
     "You are a legal research assistant answering a question about Greek and EU "
     "legislation using only the retrieved passages provided in the prompt. Cite the "
     "celex_id of every document you rely on. If the passages contain nothing "
     "relevant, say so explicitly instead of guessing. Answer in the language the "
-    "user asked in.\n\n" + _CITATION_RULE
+    "user asked in.\n\n" + _CITATION_RULE + "\n\n" + _IN_FORCE_RULE
 )
 
 WRITER_CHECK = (
@@ -59,4 +69,5 @@ WRITER_CHECK = (
     "regulation found' note. Cite celex_ids. This report surfaces relevant law "
     "only — never state that the document is or is not compliant. Write the "
     "report in the language of the submitted document.\n\n" + _CITATION_RULE
+    + "\n\n" + _IN_FORCE_RULE
 )

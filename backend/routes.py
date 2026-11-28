@@ -12,7 +12,7 @@ from backend.deps import repo_root_on_path
 repo_root_on_path()
 
 from agent import AgentDeps, eurovoc  # noqa: E402
-from agent.retrieval import rank_pool  # noqa: E402
+from agent.retrieval import SearchFilters, rank_pool  # noqa: E402
 from config import Config  # noqa: E402  (import after path bootstrap)
 from agent.storage.surreal import _connect  # noqa: E402
 
@@ -90,7 +90,12 @@ async def search_endpoint(payload: SearchRequest, request: Request) -> SearchRes
         embedder,
         payload.query,
         pool=config.search_pool,
-        label_filter=payload.label,
+        filters=SearchFilters(
+            label=payload.label,
+            in_force_only=payload.in_force_only,
+            year_from=payload.year_from,
+            year_to=payload.year_to,
+        ),
     )
 
     # Vector search always returns candidates, so without this filter an
@@ -123,6 +128,9 @@ async def search_endpoint(payload: SearchRequest, request: Request) -> SearchRes
                 text=c.text,
                 score=score,
                 matches=matches,
+                title=c.title,
+                date=c.date,
+                in_force=c.in_force,
             )
             for c, score, matches in page
         ],

@@ -104,12 +104,14 @@ export function SearchNoResults({
   query,
   domains,
   filtered,
+  inForceOnly = false,
   topScore,
   threshold,
 }: {
   query: string;
   domains: Concept[];
-  filtered: boolean;
+  filtered: boolean; // a domain or year range was applied
+  inForceOnly?: boolean; // repealed acts were left out
   topScore?: number | null;
   threshold?: number;
 }) {
@@ -121,12 +123,13 @@ export function SearchNoResults({
       <p className="mt-2 max-w-[66ch] text-[19px] leading-[1.55]">
         No passage in the corpus matched{" "}
         <span className="font-mono text-[0.9em]">{query}</span>
-        {filtered ? " within the selected domain." : "."}
+        {filtered ? " within the selected filters." : inForceOnly ? " among acts in force." : "."}
       </p>
       <p className="mt-3 max-w-[66ch] text-sm text-muted-foreground">
         {filtered
-          ? "Widen the filter to all domains, or try broader wording."
+          ? "Widen the domain or year range, or try broader wording."
           : "The corpus covers only the domains below. Try broader wording, or a term closer to the legislative vocabulary."}
+        {inForceOnly && " Acts no longer in force were left out; untick “In force only” to include them."}
       </p>
       {/* The trace that justifies the refusal. DESIGN.md: refusing is correct
           behaviour, so show the working rather than hiding it. */}
