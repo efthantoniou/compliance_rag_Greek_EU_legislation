@@ -20,8 +20,13 @@ async def prompted_sse_events(config, deps, prompt, kind) -> AsyncIterator[str]:
     try:
         async for event in prompted_events(config, deps, prompt, kind):
             if isinstance(event, ToolCall):
+                no_metadata = {"title": "", "date": None, "in_force": None}
                 documents = [
-                    {"celex_id": cid, "snippet": event.snippets.get(cid, "")}
+                    {
+                        "celex_id": cid,
+                        "snippet": event.snippets.get(cid, ""),
+                        **event.acts.get(cid, no_metadata),
+                    }
                     for cid in dict.fromkeys(event.celex_ids)
                 ]
                 yield format_sse("tool", {"query": event.query, "documents": documents})

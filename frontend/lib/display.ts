@@ -56,3 +56,30 @@ export function traceSummary(steps: { query: string; documents: RetrievedDocumen
   const found = docs === 0 ? "found nothing" : `found ${docs} ${docs === 1 ? "document" : "documents"}`;
   return `${searched}, ${found}`;
 }
+
+// EUR-Lex marks an act in force or not; unknown means say nothing rather than guess.
+export function actStatus(inForce: boolean | null | undefined): string | null {
+  if (inForce === true) return "In force";
+  if (inForce === false) return "No longer in force";
+  return null;
+}
+
+// celex_id -> the first sighting of each act across a run's searches (the
+// best-ranked passage's snippet, plus the act's metadata).
+export function documentsById(
+  steps: { query: string; documents: RetrievedDocument[] }[]
+): Map<string, RetrievedDocument> {
+  const map = new Map<string, RetrievedDocument>();
+  for (const step of steps)
+    for (const d of step.documents) if (!map.has(d.celex_id)) map.set(d.celex_id, d);
+  return map;
+}
+
+// Why a typed year range can't be searched, or null when it can. Inputs are
+// the raw field text; empty means "no bound".
+export function yearRangeProblem(from: string, to: string): string | null {
+  const bad = [from, to].some((y) => y !== "" && !/^\d{4}$/.test(y));
+  if (bad) return "Years have four digits, e.g. 1995.";
+  if (from && to && Number(from) > Number(to)) return "“From” must not be after “To”.";
+  return null;
+}

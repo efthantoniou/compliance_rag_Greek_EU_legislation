@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  actStatus,
   activityMessage,
+  documentsById,
+  yearRangeProblem,
   healthSummary,
   matchesLabel,
   pageInfo,
@@ -100,5 +103,41 @@ describe("matchesLabel", () => {
 
   it("counts the document's matching passages", () => {
     expect(matchesLabel(3)).toBe("3 matching passages");
+  });
+});
+
+describe("actStatus", () => {
+  it("names a known status and stays silent when it is unknown", () => {
+    expect(actStatus(true)).toBe("In force");
+    expect(actStatus(false)).toBe("No longer in force");
+    expect(actStatus(null)).toBeNull();
+    expect(actStatus(undefined)).toBeNull();
+  });
+});
+
+describe("documentsById", () => {
+  it("keeps the first sighting of each act across a run's searches", () => {
+    const first = { celex_id: "A1", snippet: "first", title: "Act one", in_force: false };
+    const later = { celex_id: "A1", snippet: "later", title: "Act one", in_force: false };
+    const other = { celex_id: "B2", snippet: "b" };
+    const docs = documentsById([
+      { query: "q1", documents: [first] },
+      { query: "q2", documents: [later, other] },
+    ]);
+    expect([...docs.keys()]).toEqual(["A1", "B2"]);
+    expect(docs.get("A1")).toBe(first);
+  });
+});
+
+describe("yearRangeProblem", () => {
+  it("accepts an empty, one-sided or ordered range", () => {
+    expect(yearRangeProblem("", "")).toBeNull();
+    expect(yearRangeProblem("1990", "")).toBeNull();
+    expect(yearRangeProblem("1990", "1990")).toBeNull();
+  });
+
+  it("explains a reversed or malformed range", () => {
+    expect(yearRangeProblem("2010", "2000")).toBe("“From” must not be after “To”.");
+    expect(yearRangeProblem("19", "")).toBe("Years have four digits, e.g. 1995.");
   });
 });

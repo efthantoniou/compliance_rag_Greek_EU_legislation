@@ -4,6 +4,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from backend.main import create_app
+from agent.storage.surreal import SearchFilters
 from models import Chunk
 
 
@@ -45,6 +46,9 @@ def test_search_returns_mapped_results_with_page_info():
                 "text": "alpha",
                 "score": 0.91,
                 "matches": 1,
+                "title": "",
+                "date": None,
+                "in_force": None,
             },
             {
                 "celex_id": "A2",
@@ -56,13 +60,17 @@ def test_search_returns_mapped_results_with_page_info():
                 "text": "beta",
                 "score": 0.77,
                 "matches": 1,
+                "title": "",
+                "date": None,
+                "in_force": None,
             },
         ],
     }
     # config, embedder come from app state; the pool size from config
     args, kwargs = mock_rank.call_args
     assert args[2] == "tax"
-    assert kwargs == {"pool": 50, "label_filter": None}
+    # In-force-only is the default: a compliance search wants current law.
+    assert kwargs == {"pool": 50, "filters": SearchFilters(in_force_only=True)}
 
 
 def test_labels_endpoint_returns_21_sorted_domains():
@@ -169,3 +177,32 @@ def test_search_pages_count_documents_not_passages():
 
     assert body["total"] == 12
     assert [r["celex_id"] for r in body["results"]] == ["D10", "D11"]
+
+
+def test_search_passes_the_requested_filters():
+    with patch("backend.routes.rank_pool", return_value=[]) as mock_rank:
+        _client().post("/api/search", json={
+            "query": "x", "label": "100149", "in_force_only": False,
+            "year_from": 1990, "year_to": 2005,
+        })
+
+    assert mock_rank.call_args.kwargs["filters"] == SearchFilters(
+        label="100149", in_force_only=False, year_from=1990, year_to=2005
+    )
+
+
+def test_search_results_carry_title_date_and_in_force():
+    chunk = Chunk(text="t", celex_id="31990L0270", labels=[], title="Οδηγία 90/270/ΕΟΚ",
+                  date="1990-05-29", in_force=False)
+    with patch("backend.routes.rank_pool", return_value=[(chunk, 0.9)]):
+        result = _client().post("/api/search", json={"query": "x"}).json()["results"][0]
+
+    assert (result["title"], result["date"], result["in_force"]) == (
+        "Οδηγία 90/270/ΕΟΚ", "1990-05-29", False
+    )
+
+
+def test_search_rejects_a_reversed_year_range():
+    response = _client().post("/api/search", json={"query": "x", "year_from": 2010, "year_to": 2000})
+
+    assert response.status_code == 422

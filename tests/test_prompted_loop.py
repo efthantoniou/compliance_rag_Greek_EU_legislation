@@ -30,9 +30,12 @@ def test_prompt_variants_exist_and_mention_protocol():
 
 
 class _Chunk:
-    def __init__(self, celex_id, text):
+    def __init__(self, celex_id, text, title="", date=None, in_force=None):
         self.celex_id = celex_id
         self.text = text
+        self.title = title
+        self.date = date
+        self.in_force = in_force
 
 
 class _Result:
@@ -301,7 +304,57 @@ async def test_prompted_sse_tool_frame_lists_documents_with_snippets(monkeypatch
     assert data == {
         "query": "q",
         "documents": [
-            {"celex_id": "A1", "snippet": "πρώτο"},
-            {"celex_id": "B2", "snippet": "δεύτερο"},
+            {"celex_id": "A1", "snippet": "πρώτο", "title": "", "date": None, "in_force": None},
+            {"celex_id": "B2", "snippet": "δεύτερο", "title": "", "date": None, "in_force": None},
         ],
+    }
+
+
+_REPEALED = _Chunk(
+    "32009R0443", "120 g CO2/km", title="Κανονισμός (ΕΚ) αριθ. 443/2009", date="2009-04-23",
+    in_force=False,
+)
+_CURRENT = _Chunk("32019R0631", "95 g CO2/km", title="Κανονισμός (ΕΕ) 2019/631",
+                  date="2019-04-17", in_force=True)
+
+
+def test_writer_prompt_labels_each_passage_with_title_date_and_status():
+    from agent.core.loop import format_writer_prompt
+
+    prompt = format_writer_prompt("Q", [_REPEALED, _CURRENT, _Chunk("X1", "no metadata")])
+
+    assert "[32009R0443] Κανονισμός (ΕΚ) αριθ. 443/2009 (2009-04-23; NO LONGER IN FORCE)" in prompt
+    assert "[32019R0631] Κανονισμός (ΕΕ) 2019/631 (2019-04-17; in force)" in prompt
+    # MultiEURLEX rows carry no metadata: the bare id, as before.
+    assert "[X1]\nno metadata" in prompt
+
+
+def test_planner_feedback_shows_which_acts_are_no_longer_in_force():
+    from agent.core.loop import _planner_feedback
+
+    feedback = _planner_feedback("q", [_REPEALED])
+
+    assert "NO LONGER IN FORCE" in feedback and "443/2009" in feedback
+
+
+def test_writer_prompts_require_flagging_acts_no_longer_in_force():
+    from agent.core import prompts
+
+    for prompt in (prompts.WRITER_ASK, prompts.WRITER_CHECK):
+        assert "NO LONGER IN FORCE" in prompt
+
+
+@pytest.mark.anyio
+async def test_loop_tool_call_carries_act_metadata_per_document():
+    from agent.core.loop import ToolCall, run_prompted
+
+    planner = _FakePlanner([SearchAction(query="q1", top_k=3), Done()])
+    events = await _drain(run_prompted(
+        planner, _FakeWriter(["ok"]), lambda q, k: [_REPEALED, _REPEALED], "q", max_search_iters=5
+    ))
+    (call,) = [e for e in events if isinstance(e, ToolCall)]
+
+    assert call.acts == {
+        "32009R0443": {"title": "Κανονισμός (ΕΚ) αριθ. 443/2009", "date": "2009-04-23",
+                       "in_force": False},
     }

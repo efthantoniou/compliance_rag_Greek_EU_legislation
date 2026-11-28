@@ -9,8 +9,11 @@ DATASET_NAME = "eu_legislation_ground_truth"
 
 
 class GroundTruthMeta(BaseModel):
-    celex_id: str
+    celex_id: str  # the act the answer should rest on
     difficulty: Literal["easy", "medium", "hard"]
+    # Other acts that answer the question as well, e.g. the amending act or the
+    # successor of a repealed one. Retrieving any of them counts as a hit.
+    also_relevant: list[str] = []
 
 
 # inputs = question, expected_output = expert answer

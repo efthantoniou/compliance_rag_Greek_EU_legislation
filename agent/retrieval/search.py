@@ -1,6 +1,6 @@
 from agent.ingestion.embeddings import Embedder
 from agent.retrieval.reranker import rerank_chunks, rerank_chunks_scored
-from agent.storage.surreal import fts_search, vector_search
+from agent.storage.surreal import SearchFilters, fts_search, vector_search
 from config import Config
 from models import Chunk
 
@@ -41,15 +41,13 @@ def _candidates(
     embedder: Embedder,
     query: str,
     top_k: int,
-    label_filter: str | None,
+    filters: SearchFilters | None,
     rerank: bool,
 ) -> list[Chunk]:
     query_embedding = embedder.embed_query(query)
     candidates = top_k * CANDIDATE_MULTIPLIER
-    vector_rows = vector_search(
-        config, query_embedding, top_k=candidates, label_filter=label_filter
-    )
-    fts_rows = fts_search(config, query, top_k=candidates, label_filter=label_filter)
+    vector_rows = vector_search(config, query_embedding, top_k=candidates, filters=filters)
+    fts_rows = fts_search(config, query, top_k=candidates, filters=filters)
     fused = _rrf_fuse([vector_rows, fts_rows], candidates if rerank else top_k)
     return [_row_to_chunk(row) for row in fused]
 
@@ -59,10 +57,10 @@ def search(
     embedder: Embedder,
     query: str,
     top_k: int = 5,
-    label_filter: str | None = None,
+    filters: SearchFilters | None = None,
     rerank: bool = True,
 ) -> list[Chunk]:
-    chunks = _candidates(config, embedder, query, top_k, label_filter, rerank)
+    chunks = _candidates(config, embedder, query, top_k, filters, rerank)
     if rerank:
         chunks = rerank_chunks(
             query,
@@ -79,15 +77,15 @@ def rank_pool(
     embedder: Embedder,
     query: str,
     pool: int,
-    label_filter: str | None = None,
+    filters: SearchFilters | None = None,
 ) -> list[tuple[Chunk, float]]:
     """The `pool` best candidates for a query, every one cross-encoder scored,
     best first. Search paginates by slicing this list, so all pages of a query
     share one deterministic order (and the pool caps how deep paging goes).
     """
     query_embedding = embedder.embed_query(query)
-    vector_rows = vector_search(config, query_embedding, top_k=pool, label_filter=label_filter)
-    fts_rows = fts_search(config, query, top_k=pool, label_filter=label_filter)
+    vector_rows = vector_search(config, query_embedding, top_k=pool, filters=filters)
+    fts_rows = fts_search(config, query, top_k=pool, filters=filters)
     chunks = [_row_to_chunk(row) for row in _rrf_fuse([vector_rows, fts_rows], pool)]
     return rerank_chunks_scored(
         query,

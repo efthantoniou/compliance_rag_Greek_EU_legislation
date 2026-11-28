@@ -1,8 +1,17 @@
+import { ActStatus } from "@/components/act-status";
 import { describeCelex, eurLexUrl } from "@/lib/celex";
+import type { RetrievedDocument } from "@/lib/sse";
 
-// The documents an answer actually cites, in the order it first cites them.
-// Appears once, when the answer is complete.
-export function Sources({ ids, snippets }: { ids: string[]; snippets: Map<string, string> }) {
+// The documents an answer actually cites, in the order it first cites them,
+// each with its title and whether it is still in force. Appears once, when the
+// answer is complete.
+export function Sources({
+  ids,
+  documents,
+}: {
+  ids: string[];
+  documents: Map<string, RetrievedDocument>;
+}) {
   if (ids.length === 0) return null;
   return (
     <section aria-labelledby="sources-heading" className="motion-settle space-y-3 border-t border-border pt-4">
@@ -12,7 +21,8 @@ export function Sources({ ids, snippets }: { ids: string[]; snippets: Map<string
       <ul className="max-w-[66ch] space-y-3">
         {ids.map((id) => {
           const description = describeCelex(id);
-          const snippet = snippets.get(id);
+          const doc = documents.get(id);
+          const snippet = doc?.snippet;
           return (
             <li key={id} className="space-y-0.5">
               <div className="flex flex-wrap items-baseline gap-x-3">
@@ -27,7 +37,13 @@ export function Sources({ ids, snippets }: { ids: string[]; snippets: Map<string
                 {description && (
                   <span className="font-ui text-[13px] text-muted-foreground">{description}</span>
                 )}
+                <ActStatus inForce={doc?.in_force} />
               </div>
+              {doc?.title && (
+                <p className="line-clamp-2 text-[13.5px] leading-[1.55]" title={doc.title}>
+                  {doc.title}
+                </p>
+              )}
               {snippet && (
                 <p className="line-clamp-2 text-[13.5px] leading-[1.55] text-muted-foreground">
                   {snippet}

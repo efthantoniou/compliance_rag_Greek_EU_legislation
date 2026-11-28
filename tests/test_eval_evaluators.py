@@ -22,13 +22,17 @@ def _fake_config() -> Config:
     )
 
 
-def _evaluate(evaluator, output: RagOutput, celex_id: str = "A1"):
+def _evaluate(
+    evaluator, output: RagOutput, celex_id: str = "A1", also_relevant: list[str] | None = None
+):
     dataset = new_ground_truth_dataset([
         Case(
             name="A1-1",
             inputs="Q?",
             expected_output="A.",
-            metadata=GroundTruthMeta(celex_id=celex_id, difficulty="easy"),
+            metadata=GroundTruthMeta(
+                celex_id=celex_id, difficulty="easy", also_relevant=also_relevant or []
+            ),
         )
     ])
     dataset.add_evaluator(evaluator)
@@ -64,6 +68,28 @@ def test_retrieval_rank_scores_position_of_ground_truth_document(
     assert case.assertions["retrieval_hit"].value is hit
     assert case.assertions["hit@1"].value is hit_at_1
     assert case.scores["reciprocal_rank"].value == pytest.approx(reciprocal_rank)
+    assert case.assertions["primary_hit"].value is hit
+
+
+@pytest.mark.parametrize(
+    ("sources", "hit", "hit_at_1", "reciprocal_rank", "primary_hit"),
+    [
+        # An also-relevant act counts for the rank, wherever the main act is.
+        (["B2", "A1"], True, True, 1.0, True),
+        (["C3", "B2"], True, False, 0.5, False),
+        (["C3"], False, False, 0.0, False),
+    ],
+)
+def test_retrieval_rank_accepts_also_relevant_documents(
+    sources, hit, hit_at_1, reciprocal_rank, primary_hit
+):
+    case = _evaluate(RetrievalRank(), _output(sources), also_relevant=["B2"])
+
+    assert case.assertions["retrieval_hit"].value is hit
+    assert case.assertions["hit@1"].value is hit_at_1
+    assert case.scores["reciprocal_rank"].value == pytest.approx(reciprocal_rank)
+    # Whether the case's main act itself was retrieved, accepted alternatives aside.
+    assert case.assertions["primary_hit"].value is primary_hit
 
 
 @pytest.mark.parametrize(

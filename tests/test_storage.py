@@ -19,6 +19,7 @@ from agent.storage.surreal import (
     list_celex_ids,
     replace_documents,
     reset_schema,
+    SearchFilters,
     vector_search,
 )
 
@@ -294,3 +295,31 @@ def test_vector_search_ef_is_never_below_top_k(top_k, expected):
 
     sql = mock_query.call_args.args[1]
     assert f"embedding {expected} $vec" in sql
+
+
+_FILTERED = SearchFilters(label="100149", in_force_only=True, year_from=2000, year_to=2010)
+
+
+@pytest.mark.parametrize("search_fn,arg", [(fts_search, "φόροι"), (vector_search, [0.0])])
+def test_search_applies_label_in_force_and_year_filters(search_fn, arg):
+    with patch("agent.storage.surreal._run_query", return_value=[]) as mock_query:
+        search_fn(_fake_config(), arg, top_k=5, filters=_FILTERED)
+
+    sql, query_vars = mock_query.call_args.args[1], mock_query.call_args.args[2]
+    assert "$label IN labels" in sql
+    # An act whose status is unknown stays in: only acts known to be repealed go.
+    assert "in_force != false" in sql
+    assert "date >= $date_from" in sql and "date <= $date_to" in sql
+    assert query_vars["label"] == "100149"
+    assert query_vars["date_from"] == "2000-01-01"
+    assert query_vars["date_to"] == "2010-12-31"
+
+
+@pytest.mark.parametrize("search_fn,arg", [(fts_search, "φόροι"), (vector_search, [0.0])])
+def test_search_without_filters_adds_no_conditions(search_fn, arg):
+    with patch("agent.storage.surreal._run_query", return_value=[]) as mock_query:
+        search_fn(_fake_config(), arg, top_k=5)
+
+    sql = mock_query.call_args.args[1]
+    assert "labels" not in sql.split("WHERE", 1)[1]
+    assert "in_force !=" not in sql and "$date_from" not in sql

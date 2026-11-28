@@ -82,7 +82,13 @@ async def _stream_answer(path: str, payload: dict) -> str:
 
 @mcp.tool()
 async def search_legislation(
-    query: str, page: int = 1, page_size: int = 10, label: str | None = None
+    query: str,
+    page: int = 1,
+    page_size: int = 10,
+    label: str | None = None,
+    in_force_only: bool = True,
+    year_from: int | None = None,
+    year_to: int | None = None,
 ) -> str:
     """Hybrid (vector + BM25 + cross-encoder rerank) search over the Greek/EU
     legislation corpus. No LLM is involved — fast, raw retrieval for inspecting
@@ -97,9 +103,17 @@ async def search_legislation(
         page_size: Passages per page (1-50).
         label: Optional EUROVOC level_1 domain id to restrict results to (see
             `list_legislation_labels`).
+        in_force_only: Leave out acts known to be repealed or expired (default).
+            Set False to include historical law.
+        year_from: Only acts dated in or after this year.
+        year_to: Only acts dated in or before this year.
     """
     data = await _post(
-        "/api/search", {"query": query, "page": page, "page_size": page_size, "label": label}
+        "/api/search",
+        {
+            "query": query, "page": page, "page_size": page_size, "label": label,
+            "in_force_only": in_force_only, "year_from": year_from, "year_to": year_to,
+        },
     )
     results = data["results"]
     if not results:
@@ -111,9 +125,14 @@ async def search_legislation(
     for i, r in enumerate(results, start=first):
         domains = ", ".join(c["el"] for c in r["labels"]) or "none"
         matches = r.get("matches", 1)
+        status = {True: "in force", False: "NO LONGER IN FORCE"}.get(r.get("in_force"))
+        details = "; ".join(p for p in (r.get("date"), status) if p)
+        title = r.get("title") or ""
+        if details:
+            title = f"{title} ({details})".strip()
         blocks.append(
             f"[{i}] celex_id={r['celex_id']} matching_passages={matches} "
-            f"domains=[{domains}]\n{r['text']}"
+            f"domains=[{domains}]\n" + (f"{title}\n" if title else "") + r["text"]
         )
     return "\n\n".join(blocks)
 

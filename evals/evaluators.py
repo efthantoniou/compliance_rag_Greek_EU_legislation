@@ -21,17 +21,20 @@ def is_greek_query(query: str) -> bool:
 
 @dataclass
 class RetrievalRank(Evaluator[str, RagOutput, GroundTruthMeta]):
-    """Where the ground-truth document landed among the retrieved sources.
-    Deterministic, so it doesn't depend on the local judge's quality."""
+    """Where the first relevant document (the case's act or an also-relevant
+    one) landed among the retrieved sources, and whether the case's own act was
+    retrieved at all. Deterministic, so it doesn't depend on the local judge's
+    quality."""
 
     def evaluate(self, ctx: RagContext) -> dict[str, bool | float]:
         sources = ctx.output.sources
-        celex_id = ctx.metadata.celex_id
-        rank = sources.index(celex_id) + 1 if celex_id in sources else None
+        relevant = {ctx.metadata.celex_id, *ctx.metadata.also_relevant}
+        rank = next((i + 1 for i, s in enumerate(sources) if s in relevant), None)
         return {
             "retrieval_hit": rank is not None,
             "hit@1": rank == 1,
             "reciprocal_rank": 1 / rank if rank else 0.0,
+            "primary_hit": ctx.metadata.celex_id in sources,
         }
 
 
