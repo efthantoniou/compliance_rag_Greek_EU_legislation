@@ -3,14 +3,14 @@
 Not scheduled yet. Measure each against `eval_data/ground_truth_eurlex.yaml`
 (`eval-run --db eurlex`) before and after.
 
-## Next up (planned by the user)
+## Ask conversations
 
-- **Keep the corpus current.** A scheduled job (cron/systemd timer) running
-  `eurlex-download --from <this year>` then `ingest-eurlex --year <this year>`.
-  `ingest-eurlex` replaces acts by CELEX id, so reruns are safe. Also refresh the
-  in-force flag of older acts: repeals change it without a new act in that year.
-- **Follow-up questions in Ask.** Ask is single-turn; "and what about trains?"
-  should reuse the conversation.
+- **Conversations end on reload.** The browser holds them in memory; keeping them
+  in `localStorage` (or server-side) would let a user come back to one.
+- **MCP `ask_legislation` is single-turn.** MCP clients keep their own conversation
+  and can restate the question; a `history` argument would pass it through.
+- **Multi-turn eval cases.** The eval set is single-turn; follow-up cases (with a
+  scripted first turn) would measure how well the planner resolves references.
 
 ## Retrieval quality
 
@@ -32,6 +32,13 @@ Not scheduled yet. Measure each against `eval_data/ground_truth_eurlex.yaml`
   force and for newer amendments, measured on the eval set.
 
 ## Corpus
+
+- **Refresh the EUROVOC hierarchy.** `data/eurovoc_hierarchy.json` is fetched once
+  and never refreshed. EUROVOC publishes new releases; descriptors added since would
+  map to no level_1–3 labels in acts added by `eurlex-update`. Refetch it yearly
+  (delete the file) or when `ingest-eurlex` reports unnamed label ids.
+- **Corrigenda and replaced texts.** `eurlex-update` adds new acts but never
+  re-downloads a stored act whose text EUR-Lex later corrected.
 
 - **OCR for PDF-only acts** whose text layer is missing (skipped today and counted
   in the ingest summary), e.g. with `ocrmypdf`.

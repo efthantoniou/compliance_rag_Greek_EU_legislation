@@ -13,12 +13,13 @@ def format_sse(event_type: str, data: dict) -> str:
     return f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
 
 
-async def prompted_sse_events(config, deps, prompt, kind) -> AsyncIterator[str]:
+async def prompted_sse_events(config, deps, prompt, kind, conversation=()) -> AsyncIterator[str]:
     """SSE frames for the prompted (NativeOutput) tool loop: emits
-    status / tool / token / done / error frames."""
+    status / tool / token / done / error frames. `conversation` holds the
+    earlier turns of an Ask conversation."""
     yield format_sse("status", {"phase": "thinking"})
     try:
-        async for event in prompted_events(config, deps, prompt, kind):
+        async for event in prompted_events(config, deps, prompt, kind, conversation=conversation):
             if isinstance(event, ToolCall):
                 no_metadata = {"title": "", "date": None, "in_force": None}
                 documents = [

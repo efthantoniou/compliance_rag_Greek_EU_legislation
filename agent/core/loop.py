@@ -7,7 +7,7 @@ agent streams the final answer token-by-token. Pure and injectable — no model
 or DB is imported by ``run_prompted``, so it is unit-testable with fakes.
 """
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -84,12 +84,42 @@ def _planner_feedback(query: str, chunks: list) -> str:
     return f"Results for '{query}':\n{lines}\n\nDecide the next action."
 
 
-def format_writer_prompt(user_prompt: str, chunks: list) -> str:
+# A follow-up question carries the conversation so far. Only the most recent
+# turns, and each earlier answer only up to a point: enough to resolve "that
+# regulation" or "and for buses?", without crowding out the passages in the
+# 32k context.
+MAX_TURNS = 4
+MAX_ANSWER_CHARS = 1500
+
+
+def format_conversation(conversation: Sequence) -> str:
+    """Earlier turns (objects with .question and .answer), oldest first."""
+    lines = []
+    for turn in list(conversation)[-MAX_TURNS:]:
+        answer = turn.answer.strip()
+        if len(answer) > MAX_ANSWER_CHARS:
+            answer = answer[:MAX_ANSWER_CHARS] + "…"
+        lines.append(f"User: {turn.question.strip()}\nAssistant: {answer}")
+    return "\n\n".join(lines)
+
+
+def _with_conversation(conversation: Sequence, label: str, user_prompt: str) -> str:
+    earlier = format_conversation(conversation)
+    if not earlier:
+        return user_prompt
+    return f"Earlier in this conversation:\n{earlier}\n\n{label}\n{user_prompt}"
+
+
+def format_writer_prompt(user_prompt: str, chunks: list, conversation: Sequence = ()) -> str:
     if chunks:
         context = "\n\n".join(f"{act_header(c)}\n{c.text}" for c in chunks)
     else:
         context = "(no relevant passages were retrieved)"
-    return f"Question/Document:\n{user_prompt}\n\nRetrieved passages:\n{context}"
+    if format_conversation(conversation):
+        question = _with_conversation(conversation, "Question to answer now:", user_prompt)
+    else:
+        question = f"Question/Document:\n{user_prompt}"
+    return f"{question}\n\nRetrieved passages:\n{context}"
 
 
 async def run_prompted(
@@ -98,10 +128,13 @@ async def run_prompted(
     search_fn: Callable[[str, int], list],
     user_prompt: str,
     max_search_iters: int,
+    conversation: Sequence = (),
 ) -> AsyncIterator["ToolCall | Token"]:
     history: list = []
     collected: list = []
-    next_input = user_prompt
+    # The planner sees earlier turns so it can turn a follow-up into a search
+    # query that stands on its own; the new question comes last.
+    next_input = _with_conversation(conversation, "New question:", user_prompt)
 
     for _ in range(max_search_iters):
         try:
@@ -125,7 +158,7 @@ async def run_prompted(
         )
         next_input = _planner_feedback(action.query, chunks)
 
-    writer_prompt = format_writer_prompt(user_prompt, collected)
+    writer_prompt = format_writer_prompt(user_prompt, collected, conversation)
     async with writer.run_stream(writer_prompt) as stream:
         async for delta in stream.stream_text(delta=True):
             yield Token(text=delta)
@@ -140,7 +173,10 @@ async def prompted_events(
     deps,
     user_prompt: str,
     kind: Literal["ask", "check"],
+    conversation: Sequence = (),
 ) -> AsyncIterator["ToolCall | Token"]:
+    """`conversation`: earlier turns of an Ask conversation (objects with
+    .question and .answer), oldest first; empty for a first question."""
     planner = build_planner_agent(config, _PLANNER[kind])
     writer = build_writer_agent(config, _WRITER[kind])
 
@@ -148,6 +184,6 @@ async def prompted_events(
         return search_regulations(deps, query, top_k)
 
     async for event in run_prompted(
-        planner, writer, search_fn, user_prompt, config.max_search_iters
+        planner, writer, search_fn, user_prompt, config.max_search_iters, conversation
     ):
         yield event

@@ -81,6 +81,21 @@ class Fetcher:
             for suffix in (".html.gz", ".html", ".missing")
         )
 
+    def forget_missing(self, celex_ids: list[str], older_than_days: float) -> list[str]:
+        """Drop the "no Greek text" marker of the given acts when it is older
+        than `older_than_days`, so the next fetch asks again. EUR-Lex lists new
+        acts before every language version is published; without this, a
+        marker set in that window would hide the act for good. PDF markers
+        (eurlex-pdf) are left alone."""
+        cutoff = time.time() - older_than_days * 86400
+        forgotten = []
+        for celex_id in celex_ids:
+            marker = self.cache_dir / f"{celex_id}.missing"
+            if marker.exists() and marker.stat().st_mtime < cutoff:
+                marker.unlink()
+                forgotten.append(celex_id)
+        return forgotten
+
     def prefetch(self, celex_ids: list[str], workers: int = 4) -> PrefetchResult:
         """Download every act not yet on disk, `workers` at a time. Errors are
         collected, not raised, so one bad act never stops a long download."""
