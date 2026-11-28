@@ -3,9 +3,9 @@
 import type { RetrievedDocument } from "./sse";
 
 // Cross-encoder relevance in [0, 1]. Search only returns results above the
-// backend threshold, so this is just the number to show.
+// backend threshold, so this is just the number to show, as a percentage.
 export function relevance(score: number | null | undefined): string | null {
-  return score === null || score === undefined ? null : score.toFixed(2);
+  return score === null || score === undefined ? null : `${Math.round(score * 100)}%`;
 }
 
 // Search shows each document once; this says how many of its passages matched.

@@ -53,3 +53,18 @@ def test_empty_text_produces_no_chunks():
     doc = Document(celex_id="E", text="   \n\n  ", labels=[])
 
     assert chunk_document(doc, _by_words) == []
+
+
+def test_chunks_carry_document_metadata():
+    doc = Document(
+        celex_id="32024R1689", text="a\n\nb", labels=[],
+        title="Κανονισμός (ΕΕ) 2024/1689", date="2024-06-13", in_force=True,
+    )
+
+    chunks = chunk_document(doc, _by_words, chunk_tokens=1)
+
+    assert len(chunks) == 2
+    assert all(
+        (c.title, c.date, c.in_force) == ("Κανονισμός (ΕΕ) 2024/1689", "2024-06-13", True)
+        for c in chunks
+    )

@@ -30,6 +30,9 @@ def _row_to_chunk(row: dict) -> Chunk:
         labels_l2=row.get("labels_l2") or [],
         labels_l3=row.get("labels_l3") or [],
         chunk_index=row.get("chunk_index", 0),
+        title=row.get("title") or "",
+        date=row.get("date"),
+        in_force=row.get("in_force"),
     )
 
 

@@ -62,7 +62,7 @@ export function ResultCard({ result }: { result: SearchResult }) {
             <span className="flex shrink-0 flex-col items-end text-muted-foreground">
               <span
                 className="font-mono text-[11px] leading-[1.9]"
-                title="How closely this passage matches the query, from 0 to 1"
+                title="How closely this passage matches the query, from 0% to 100%"
               >
                 relevance {score}
               </span>

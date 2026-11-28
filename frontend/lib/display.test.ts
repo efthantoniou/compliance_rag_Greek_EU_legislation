@@ -14,8 +14,10 @@ describe("relevance", () => {
     expect(relevance(undefined)).toBeNull();
   });
 
-  it("formats the score to two decimals", () => {
-    expect(relevance(0.9412)).toBe("0.94");
+  it("formats the score as a whole percentage", () => {
+    expect(relevance(0.9412)).toBe("94%");
+    expect(relevance(0.555)).toBe("56%");
+    expect(relevance(1)).toBe("100%");
   });
 });
 

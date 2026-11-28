@@ -5,6 +5,14 @@ services:
     # "nonroot", which cannot write to the bind-mounted corpus).
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     command: start --user ${SURREALDB_USER:-root} --pass ${SURREALDB_PASS:-root} --bind 0.0.0.0:8000 surrealkv:///data/surreal.db
+    environment:
+      # SurrealKV's block cache defaults to half of system RAM minus 1 GiB
+      # (~14 GiB on a 30 GiB host) and fills up during large ingests, starving
+      # the backend and llama.cpp. 4 GiB keeps a 600k-chunk corpus responsive:
+      # vector search ~0.03 s at 610k chunks (measured 2026-11-28). Right after
+      # build-search-indexes on a large table, vector search ran 2-5 s for
+      # about an hour before settling — that is not a cache-size problem.
+      SURREAL_SURREALKV_BLOCK_CACHE_CAPACITY: ${SURREAL_BLOCK_CACHE_BYTES:-4294967296}
     volumes:
       - ./data:/data
     # ports:
@@ -39,6 +47,9 @@ services:
       SURREALDB_URL: ws://surrealdb:8000/rpc
       SURREALDB_USER: ${SURREALDB_USER:-root}
       SURREALDB_PASS: ${SURREALDB_PASS:-root}
+      # Which database the app searches: eurlex is the full EUR-Lex corpus
+      # (1958 onward); compliance is the older MultiEURLEX subset.
+      SURREALDB_DB: ${SURREALDB_DB:-eurlex}
       LLAMACPP_URL: http://llama:8080/v1
       LLAMACPP_MODEL: /models/${LLAMACPP_MODEL_FILE}
       MAX_SEARCH_ITERS: ${MAX_SEARCH_ITERS:-5}

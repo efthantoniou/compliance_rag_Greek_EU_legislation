@@ -75,6 +75,7 @@ def run_eval(
                 "reranker_device": config.reranker_device,
                 "max_search_iters": config.max_search_iters,
                 "ground_truth": ground_truth_path.name,
+                "database": config.surrealdb_db,
             },
         )
     )
@@ -99,5 +100,14 @@ def print_comparison(report: EvaluationReport, baseline: EvaluationReport | None
             click.echo(
                 f"WARNING: judge model differs ({judges[0]} → {judges[1]}); judge scores "
                 "are not comparable. Trust only retrieval_hit / hit@1 / reciprocal_rank."
+            )
+        databases = [
+            (r.experiment_metadata or {}).get("database") for r in (baseline, report)
+        ]
+        # Reports saved before the database was recorded have none; don't guess.
+        if None not in databases and databases[0] != databases[1]:
+            click.echo(
+                f"WARNING: database differs ({databases[0]} → {databases[1]}); the runs "
+                "searched different corpora, so no score is comparable."
             )
     report.print(baseline=baseline, include_averages=True)
