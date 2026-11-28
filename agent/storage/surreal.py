@@ -1,4 +1,6 @@
 import threading
+import time
+from collections.abc import Callable, Iterator
 
 from surrealdb import Surreal
 
@@ -50,32 +52,102 @@ def _run_query(config: Config, sql: str, query_vars: dict | None = None):
 
 def reset_schema(config: Config) -> None:
     _run_query(config, f"REMOVE TABLE IF EXISTS {TABLE};")
-    _run_query(config, f"DEFINE TABLE {TABLE} SCHEMAFULL;")
-    _run_query(config, f"DEFINE FIELD text ON {TABLE} TYPE string;")
-    _run_query(config, f"DEFINE FIELD celex_id ON {TABLE} TYPE string;")
-    _run_query(config, f"DEFINE FIELD labels ON {TABLE} TYPE array<string>;")
-    _run_query(config, f"DEFINE FIELD labels_l2 ON {TABLE} TYPE array<string>;")
-    _run_query(config, f"DEFINE FIELD labels_l3 ON {TABLE} TYPE array<string>;")
-    _run_query(config, f"DEFINE FIELD chunk_index ON {TABLE} TYPE int;")
-    _run_query(config, f"DEFINE FIELD embedding ON {TABLE} TYPE array<float>;")
+    _define_schema(config)
+
+
+def ensure_schema(config: Config, search_indexes: bool = True) -> None:
+    """Create whatever part of the schema is missing, keeping existing rows.
+    Re-runnable, so incremental (EUR-Lex) ingests never wipe the table.
+
+    search_indexes=False leaves out the HNSW and full-text indexes: bulk loads
+    then skip the per-row index updates that push SurrealDB past 12 GiB, and
+    build_search_indexes builds both once at the end."""
+    _define_schema(config, if_not_exists=True, search_indexes=search_indexes)
+
+
+def _define_schema(
+    config: Config, if_not_exists: bool = False, search_indexes: bool = True
+) -> None:
+    ine = " IF NOT EXISTS" if if_not_exists else ""
+    _run_query(config, f"DEFINE TABLE{ine} {TABLE} SCHEMAFULL;")
+    for name, kind in (
+        ("text", "string"),
+        ("celex_id", "string"),
+        ("labels", "array<string>"),
+        ("labels_l2", "array<string>"),
+        ("labels_l3", "array<string>"),
+        ("chunk_index", "int"),
+        ("embedding", "array<float>"),
+        ("title", "option<string>"),
+        ("date", "option<string>"),
+        ("in_force", "option<bool>"),
+    ):
+        _run_query(config, f"DEFINE FIELD{ine} {name} ON {TABLE} TYPE {kind};")
+    # Lets replace_documents delete a document's chunks without a table scan.
+    _run_query(config, f"DEFINE INDEX{ine} chunk_celex_idx ON {TABLE} FIELDS celex_id;")
     _run_query(
         config,
-        f"DEFINE INDEX chunk_embedding_idx ON {TABLE} "
-        f"FIELDS embedding HNSW DIMENSION {EMBEDDING_DIM};",
-    )
-    _run_query(
-        config,
-        "DEFINE ANALYZER OVERWRITE greek_text "
+        f"DEFINE ANALYZER{' IF NOT EXISTS' if if_not_exists else ' OVERWRITE'} greek_text "
         "TOKENIZERS class FILTERS lowercase, snowball(greek);",
     )
-    _run_query(
-        config,
-        f"DEFINE INDEX chunk_text_fts ON {TABLE} FIELDS text "
-        f"FULLTEXT ANALYZER greek_text BM25;",
-    )
+    if search_indexes:
+        for name in SEARCH_INDEXES:
+            _run_query(config, _search_index_sql(name, ine))
+
+
+# Built in this order by build_search_indexes: full-text first, then the HNSW
+# index, the heaviest in memory, alone.
+SEARCH_INDEXES = ("chunk_text_fts", "chunk_embedding_idx")
+
+
+def _search_index_sql(name: str, ine: str, concurrently: bool = False) -> str:
+    fields = {
+        "chunk_text_fts": "FIELDS text FULLTEXT ANALYZER greek_text BM25",
+        "chunk_embedding_idx": (
+            f"FIELDS embedding HNSW DIMENSION {EMBEDDING_DIM} TYPE F32"
+        ),
+    }[name]
+    suffix = " CONCURRENTLY" if concurrently else ""
+    return f"DEFINE INDEX{ine} {name} ON {TABLE} {fields}{suffix};"
+
+
+def drop_search_indexes(config: Config) -> None:
+    """Remove the HNSW and full-text indexes, keeping every row (and the
+    celex_id index). Rebuild them with build_search_indexes."""
+    for name in SEARCH_INDEXES:
+        _run_query(config, f"REMOVE INDEX IF EXISTS {name} ON {TABLE};")
+
+
+def build_search_indexes(
+    config: Config,
+    on_progress: Callable[[str, dict], None] | None = None,
+    poll_seconds: float = 30.0,
+) -> None:
+    """Build each missing search index over the rows already stored, one at a
+    time, waiting for each to finish. CONCURRENTLY runs the build in the
+    background so no single query has to outlast it; INFO FOR INDEX reports
+    progress. An index that already exists is left as it is."""
+    for name in SEARCH_INDEXES:
+        _run_query(config, _search_index_sql(name, " IF NOT EXISTS", concurrently=True))
+        while True:
+            info = _run_query(config, f"INFO FOR INDEX {name} ON {TABLE};") or {}
+            building = info.get("building") or {"status": "ready"}
+            if on_progress is not None:
+                on_progress(name, building)
+            status = building.get("status")
+            if status == "ready":
+                break
+            if status == "error":
+                raise RuntimeError(f"Building index {name} failed: {building}")
+            time.sleep(poll_seconds)
 
 
 _INSERT_BATCH_SIZE = 200
+
+# Columns every chunk read returns (everything except the embedding).
+_CHUNK_FIELDS = (
+    "text, celex_id, labels, labels_l2, labels_l3, chunk_index, title, date, in_force"
+)
 
 
 def insert_chunks(config: Config, chunks: list[Chunk], embeddings: list[list[float]]) -> None:
@@ -88,9 +160,52 @@ def insert_chunks(config: Config, chunks: list[Chunk], embeddings: list[list[flo
             "labels_l3": chunk.labels_l3,
             "chunk_index": chunk.chunk_index,
             "embedding": embedding,
+            # Optional metadata is left out when unknown: the fields are
+            # option<...>, which accepts a missing value but not NULL.
+            **{
+                k: v
+                for k, v in (
+                    ("title", chunk.title or None),
+                    ("date", chunk.date),
+                    ("in_force", chunk.in_force),
+                )
+                if v is not None
+            },
         }
         for chunk, embedding in zip(chunks, embeddings)
     ]
+    insert_rows(config, rows)
+
+
+def replace_documents(
+    config: Config, chunks: list[Chunk], embeddings: list[list[float]]
+) -> None:
+    """Insert chunks, first deleting any already stored for the same documents,
+    so re-ingesting a document replaces it instead of duplicating it."""
+    celex_ids = sorted({chunk.celex_id for chunk in chunks})
+    if celex_ids:
+        _run_query(config, f"DELETE {TABLE} WHERE celex_id IN $ids;", {"ids": celex_ids})
+    insert_chunks(config, chunks, embeddings)
+
+
+def iter_chunk_rows(config: Config, page_size: int = 2000) -> Iterator[list[dict]]:
+    """Every stored chunk row, ids and embeddings included, a page at a time in
+    id order. Pages by id, not START, so a page never re-reads skipped rows."""
+    last = None
+    while True:
+        if last is None:
+            sql = f"SELECT * FROM {TABLE} ORDER BY id LIMIT {int(page_size)};"
+        else:
+            sql = f"SELECT * FROM {TABLE} WHERE id > $last ORDER BY id LIMIT {int(page_size)};"
+        rows = _run_query(config, sql, None if last is None else {"last": last})
+        if not rows:
+            return
+        yield rows
+        last = rows[-1]["id"]
+
+
+def insert_rows(config: Config, rows: list[dict]) -> None:
+    """Insert rows as read by iter_chunk_rows, keeping their ids."""
     db = get_db(config)
     for i in range(0, len(rows), _INSERT_BATCH_SIZE):
         db.insert(TABLE, rows[i : i + _INSERT_BATCH_SIZE])
@@ -108,7 +223,7 @@ def list_celex_ids(config: Config) -> list[str]:
 
 def chunks_by_celex(config: Config, celex_id: str, limit: int = 20) -> list[dict]:
     sql = (
-        f"SELECT text, celex_id, labels, labels_l2, labels_l3, chunk_index FROM {TABLE} "
+        f"SELECT {_CHUNK_FIELDS} FROM {TABLE} "
         f"WHERE celex_id = $celex_id ORDER BY chunk_index LIMIT {int(limit)};"
     )
     return _run_query(config, sql, {"celex_id": celex_id})
@@ -126,11 +241,15 @@ def fts_search(
         where += " AND $label IN labels"
         query_vars["label"] = label_filter
     sql = (
-        f"SELECT id, text, celex_id, labels, labels_l2, labels_l3, chunk_index, "
+        f"SELECT id, {_CHUNK_FIELDS}, "
         f"search::score(1) AS score "
         f"FROM {TABLE} WHERE {where} ORDER BY score DESC LIMIT {int(top_k)};"
     )
     return _run_query(config, sql, query_vars)
+
+
+# Search breadth (candidate list size) of an HNSW query; raised to k when k is larger.
+_HNSW_EF = 40
 
 
 def vector_search(
@@ -139,13 +258,15 @@ def vector_search(
     top_k: int,
     label_filter: str | None = None,
 ) -> list[dict]:
-    where = f"embedding <|{top_k},40|> $vec"
+    # HNSW returns at most ef neighbours: keep ef >= k or results get capped.
+    ef = max(_HNSW_EF, int(top_k))
+    where = f"embedding <|{int(top_k)},{ef}|> $vec"
     query_vars: dict = {"vec": query_embedding}
     if label_filter is not None:
         where += " AND $label IN labels"
         query_vars["label"] = label_filter
     sql = (
-        f"SELECT id, text, celex_id, labels, labels_l2, labels_l3, chunk_index, "
+        f"SELECT id, {_CHUNK_FIELDS}, "
         f"vector::distance::knn() AS distance "
         f"FROM {TABLE} WHERE {where} ORDER BY distance;"
     )

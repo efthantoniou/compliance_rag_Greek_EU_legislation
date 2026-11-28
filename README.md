@@ -1,15 +1,29 @@
 # Compliance RAG — Greek & EU Legislation
 
 A fully local Retrieval-Augmented Generation system over Greek translations of EU
-legislation. It ingests the [MultiEURLEX](https://huggingface.co/datasets/nlpaueb/multi_eurlex)
-corpus, stores chunks in **SurrealDB** (vector + BM25 full-text indexes), retrieves
+legislation. It ingests the Greek text of EU acts **straight from EUR-Lex** (every
+regulation, directive and decision from 1958 to today), stores chunks in **SurrealDB**
+(vector + BM25 full-text indexes), retrieves
 with a **hybrid search + cross-encoder reranker**, and answers questions through
 **pydantic-ai** agents backed by a local **llama.cpp** server. A **FastAPI** backend
 streams answers to a **Next.js** frontend, and a CLI-driven **eval harness** measures
 retrieval and answer quality.
 
 Nothing leaves your machine: the LLM, embeddings, reranker, and vector store all run
-locally.
+locally. (Building the EUR-Lex corpus downloads public acts from the EU Publications
+Office; answering questions makes no outside calls.)
+
+### Two corpora, two databases
+
+SurrealDB holds each corpus in its own database (same `compliance` namespace):
+
+| Database     | Source | Size (measured 2026-11-28) | Used by |
+|--------------|--------|------|---------|
+| `eurlex`     | EUR-Lex direct: SPARQL metadata + Greek HTML/PDF text, 1958–2026 | 102,665 acts, 610,679 passages | **The app** (backend, UI, MCP) |
+| `compliance` | [MultiEURLEX](https://huggingface.co/datasets/nlpaueb/multi_eurlex) (HuggingFace) | 11,000 acts, 52,153 passages | **Evals** (the ground truth was generated from it) |
+
+The Docker backend reads `SURREALDB_DB` (default `eurlex`); the CLI, `ingest` and
+evals default to `compliance`. See [Which corpus evals search](#which-corpus-evals-search).
 
 ---
 
@@ -23,8 +37,9 @@ locally.
   declares a document compliant or non-compliant.
 - **Search** — raw hybrid retrieval, no LLM, for inspecting what the index returns.
   Only passages the reranker scores at **0.55 or higher** count. Each document is shown
-  **once**, with its best passage and how many of its passages matched, best first, **10
-  per page**; a query with nothing above the bar gets an explicit refusal.
+  **once**, with its best passage, its relevance as a percentage (e.g. `relevance 92%`)
+  and how many of its passages matched, best first, **10 per page**; a query with
+  nothing above the bar gets an explicit refusal.
 - **Evaluate** — generate ground-truth Q&A from the corpus and score the RAG against
   it with deterministic retrieval metrics, and diff runs against a baseline.
 
@@ -46,9 +61,11 @@ locally.
 ## Architecture
 
 ```
-MultiEURLEX (HuggingFace)
-  └─► load Greek docs ─► token-aware chunking ─► e5-base embeddings
-        └─► SurrealDB: chunk table (HNSW vector index + BM25 FTS index)
+EUR-Lex (SPARQL list + EUROVOC tags, Greek HTML, or PDF text when no HTML)
+  └─► local cache (data/eurlex_cache) ─► parse to plain text ─► chunk ─► embed
+        └─► SurrealDB db "eurlex": chunk table (HNSW vector + BM25 FTS indexes)
+
+MultiEURLEX (HuggingFace)  ─► same chunk/embed path ─► SurrealDB db "compliance"
 
 Query
   └─► embed query
@@ -80,7 +97,9 @@ models/                   # shared pydantic models: Document, Chunk
 agent/
   core/                   # prompts, AgentDeps + search tool, agent factory
   retrieval/              # hybrid search + RRF fusion, cross-encoder reranker
-  ingestion/              # corpus loader, chunking, embeddings
+  ingestion/              # MultiEURLEX loader, chunking, embeddings
+    eurlex/               # EUR-Lex pipeline: SPARQL listing, Cellar fetch + cache,
+                          #   HTML/PDF parsing, EUROVOC level mapping, MultiEURLEX compare
   storage/                # SurrealDB layer (schema, inserts, vector/FTS search)
   eurovoc.py              # resolve EUROVOC concept IDs → Greek/English names
   eurovoc_descriptors.json # bundled level_1/2/3 descriptor lookup
@@ -88,6 +107,7 @@ backend/                  # FastAPI app: routes, SSE streaming, schemas
 mcp_server/               # MCP server exposing the backend as tools (search/ask/check/labels/health)
 evals/                    # pydantic-evals dataset, evaluators, LLM judge, runner
 frontend/                 # Next.js UI
+scripts/                  # EUR-Lex bulk-load + SurrealDB compaction helpers
 tests/                    # pytest suite (unit + integration + backend)
 ```
 
@@ -132,23 +152,67 @@ Edit `.env.docker` and set the paths for your machine:
 | `HOST_UID` / `HOST_GID` | yes    | User that owns `./data`; SurrealDB runs as this uid. Use `id -u`/`id -g`. |
 | `LOGFIRE_TOKEN`       | no       | Send agent traces to Logfire; otherwise they print to backend logs. |
 | `RERANKER_MODEL`      | no       | Cross-encoder model (default `BAAI/bge-reranker-v2-m3`).           |
-| `RERANKER_DEVICE`     | no       | `cpu` (default) or `cuda` if you have VRAM headroom next to llama. |
+| `RERANKER_DEVICE`     | no       | `cuda` in the Docker backend (fits a 16 GB GPU next to the Q6_K model); `cpu` is the `config.py` default for local runs. |
 | `RETRIEVAL_MIN_SCORE` | no       | Search keeps results scoring at least this (default `0.55`, range 0–1). |
 | `SEARCH_POOL`         | no       | Candidates reranked per search query, which caps the result count (default `50`). |
+| `SURREALDB_DB`        | no       | Database the backend searches (default `eurlex`; `compliance` for the MultiEURLEX corpus). |
+| `SURREAL_BLOCK_CACHE_BYTES` | no | SurrealKV block cache (default 4 GiB). Unlimited, it grows to half of RAM during big ingests and starves llama.cpp and the backend. |
 
 ### 2. Ingest the corpus
 
 The vector store starts empty and `./data` is not committed, so a first ingest is
-**required**. This drops/recreates the schema and embeds the corpus:
+**required**. Build the images first (needed after any code change):
 
 ```bash
-# Build the images (needed after any code change)
 docker compose --env-file .env.docker build backend ingest
+```
 
+**Quick start — EUR-Lex, one year.** Enough to try the app; run it from the host with
+`uv` (see [Local development](#local-development-without-docker)) against the Compose
+SurrealDB. SurrealDB's port isn't published, so use its container IP:
+
+```bash
+docker compose --env-file .env.docker up -d surrealdb
+export SURREALDB_URL="ws://$(docker inspect build-rag-system-surrealdb-1 \
+  --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'):8000/rpc"
+export SURREALDB_DB=eurlex
+uv run python main.py ingest-eurlex --year 2009          # add --limit 50 for a smoke test
+```
+
+`ingest-eurlex` adds or replaces one year's acts and never wipes the table, so years
+can be loaded in any order and rerun safely.
+
+**Full EUR-Lex corpus (1958 → today).** Several hours and ~6 GB of cache; every step
+is safe to stop and rerun:
+
+```bash
+# 1. Download the Greek text of every act into data/eurlex_cache (no DB, no GPU)
+uv run python main.py eurlex-download --from 1958
+# 2. For acts with no Greek HTML (mostly 1995–2001), fetch and extract the Greek PDF
+uv run python main.py eurlex-pdf --from 1958
+# 3. Bulk-load without search indexes (keeps SurrealDB memory flat), year by year,
+#    with SURREALDB_URL and SURREALDB_DB=eurlex exported as in the quick start
+for y in $(seq 1958 "$(date +%Y)"); do
+  uv run python main.py ingest-eurlex --year "$y" --no-search-index
+done
+#    To resume an interrupted load from YEAR (logs to data/eurlex_logs/ingest-full.txt;
+#    refuses to run while the search indexes exist): scripts/eurlex_resume.sh YEAR
+# 4. Build the full-text and HNSW indexes once, with llama.cpp and the backend stopped
+SURREALDB_DB=eurlex uv run python main.py build-search-indexes
+```
+
+PDF-only acts whose text layer is missing (they would need OCR) are skipped and
+counted in the ingest summary. Right after `build-search-indexes` on a large table,
+vector search can run 2–5 s for about an hour before settling to ~0.03 s.
+
+**MultiEURLEX (the eval corpus).** Drops and recreates the `compliance` database's
+schema, then embeds the dataset:
+
+```bash
 # Smoke test: ingest a small sample (~300 docs)
 docker compose --env-file .env.docker --profile ingest run --rm ingest
 
-# Or ingest the entire Greek corpus (~55k docs → hundreds of thousands of chunks)
+# Or the entire Greek MultiEURLEX corpus (~55k docs)
 docker compose --env-file .env.docker --profile ingest run --rm ingest python main.py ingest --all
 ```
 
@@ -181,19 +245,42 @@ All commands run through `main.py` (inside the container: `docker compose ... ex
 
 ```bash
 python main.py init-db [--force]               # create schema + indexes (wipes chunks)
-python main.py ingest [--limit N | --all]      # build the corpus (default limit 300)
+python main.py ingest [--limit N | --all]      # MultiEURLEX corpus (default limit 300; wipes the table)
 python main.py stats                           # total chunks + distinct documents
+
+# EUR-Lex (set SURREALDB_DB=eurlex; never wipes the table)
+python main.py eurlex-download [--from Y] [--to Y] [--workers 4]   # fill data/eurlex_cache
+python main.py eurlex-pdf [--from Y] [--to Y]  # Greek PDF text for acts with no HTML
+python main.py ingest-eurlex --year Y [--types RLD] [--limit N] [--no-search-index]
+python main.py eurlex-compare --year Y         # EUR-Lex vs MultiEURLEX: coverage, text, labels
+
+# Index and store maintenance
+python main.py drop-search-indexes [--force]   # remove HNSW + FTS indexes, keep chunks
+python main.py build-search-indexes            # build missing indexes, one at a time
+python main.py copy-db --to-url ws://HOST:8000/rpc  # copy all chunks to another SurrealDB
+
+python main.py search "φορολογία ακινήτων"     # raw hybrid retrieval, no LLM
 python main.py search "φορολογία ακινήτων"     # raw hybrid retrieval, no LLM
 python main.py ask "Ποιες είναι οι υποχρεώσεις;"  # agent answer with citations
 python main.py check policy.txt                # surface relevant law for a document
-python main.py eval-generate --sample 5 --seed 42   # make ground-truth Q&A
-python main.py eval-run [--no-rerank] [--name N] [--baseline R]  # run RAG + judge, save report
+python main.py eval-generate --sample 5 --seed 42   # make ground-truth Q&A [--db D]
+python main.py eval-run [--no-rerank] [--name N] [--baseline R] [--db D]  # run RAG + judge
 python main.py eval-compare REPORT BASELINE    # diff two saved reports
 ```
 
-`ingest` calls `init-db` internally, so a standalone `init-db` is only needed to
-create or wipe the schema without re-embedding. Use `stats` to confirm the store is
-populated.
+Every command works on the database `SURREALDB_DB` names (default `compliance`),
+except the eval commands, which take `--db`. `ingest` calls `init-db` internally, so a
+standalone `init-db` is only needed to create or wipe the schema without re-embedding.
+Use `stats` to confirm the store is populated.
+
+### Store maintenance
+
+Deleted and replaced rows leave dead space in SurrealKV. `scripts/eurlex_rebuild_db.sh`
+rewrites the store compactly: it starts a second SurrealDB, `copy-db`s every database
+into it (counts checked), swaps the directories (keeping `data/surreal.db.old`) and
+rebuilds the search indexes. Stop llama.cpp and the backend first; once searches look
+right, `rm -rf data/surreal.db.old`. With `BUILD_INDEXES=0` it stops before the index
+build, so `scripts/eurlex_resume.sh` can bulk-load more years first.
 
 ---
 
@@ -243,6 +330,12 @@ run one, swap `LLAMACPP_MODEL_FILE` and restart `llama`, run the other with
 `JUDGE_LLAMACPP_MODEL` point at a separate, fixed judge server, the judge swaps along
 with the RAG model; the comparison then warns that judge scores are not comparable,
 and only the deterministic checks should be trusted.
+
+<a id="which-corpus-evals-search"></a>**Which corpus evals search.** Ground truth is generated from the MultiEURLEX corpus in
+the `compliance` database, and saved reports were scored against it, so `eval-generate`
+and `eval-run` search `compliance` regardless of `SURREALDB_DB` (the Docker backend searches `eurlex`).
+Pass `--db eurlex` to evaluate another database. Each report records the database it
+searched, and comparing runs from different databases prints a warning.
 
 **In Docker**, the backend image has no `eval_data` volume, so mount one (as your
 user, so files aren't root-owned) and the current source:
@@ -303,7 +396,8 @@ uv sync                                   # install Python dependencies
 # Configure via a local .env (see the env vars in config.py); LLAMACPP_MODEL is required.
 export LLAMACPP_MODEL=your-model-name
 
-uv run python main.py ingest --limit 100  # ingest a small sample
+uv run python main.py ingest --limit 100  # ingest a small MultiEURLEX sample
+SURREALDB_DB=eurlex uv run python main.py ingest-eurlex --year 2009 --limit 50  # or EUR-Lex
 uv run uvicorn backend.main:app --port 9000   # run the API
 
 # Frontend (separate terminal)
@@ -311,8 +405,9 @@ cd frontend && npm install && npm run dev # http://localhost:3000
 ```
 
 Configuration lives in [`config.py`](config.py); every value has an environment-variable
-override (`SURREALDB_URL`, `LLAMACPP_URL`, `INGEST_LIMIT`, `RERANKER_DEVICE`, …). Only
-`LLAMACPP_MODEL` is mandatory.
+override (`SURREALDB_URL`, `SURREALDB_DB`, `LLAMACPP_URL`, `INGEST_LIMIT`,
+`RERANKER_DEVICE`, …). Only `LLAMACPP_MODEL` is mandatory. Locally `SURREALDB_DB`
+defaults to `compliance`; set it to `eurlex` to serve the full corpus.
 
 ---
 
@@ -327,13 +422,20 @@ uv run pytest -m integration  # requires a live SurrealDB at SURREALDB_URL
 
 ## Notes
 
-- **Dataset & labels** — `nlpaueb/multi_eurlex`, Greek (`el`) text with EUROVOC concept
-  labels at all three granularities (level_1 domains, level_2 microthesauri, level_3
-  concepts), resolved to Greek/English names via the bundled `agent/eurovoc_descriptors.json`.
-  Documents without a Greek translation are skipped.
-- **A schema/chunking change requires a re-ingest.** `reset_schema` drops and recreates
-  the `chunk` table (including the HNSW and BM25 indexes), so re-running `ingest` fully
-  replaces the corpus — no migration needed.
+- **Sources & labels** — EUR-Lex acts come with their title, date and in-force status
+  (stored on every chunk, not yet shown in the UI) and EUROVOC descriptors, mapped to
+  the same three levels MultiEURLEX uses (level_1 domains, level_2 microthesauri,
+  level_3 concepts) via the EUROVOC hierarchy cached in `data/eurovoc_hierarchy.json`.
+  MultiEURLEX rows (`nlpaueb/multi_eurlex`, Greek `el`) carry the labels but no title or
+  date. Names resolve through the bundled `agent/eurovoc_descriptors.json`; acts without
+  Greek text are skipped. `eurlex-compare` checks the EUR-Lex text cleaning and label
+  mapping against MultiEURLEX for the acts both have.
+- **`data/` holds everything local**: `surreal.db` (the store), `eurlex_cache/` (gzipped
+  downloads, ~6 GB, so reingesting needs no network), `eurlex_logs/`.
+- **A schema/chunking change requires a re-ingest.** `ingest` (MultiEURLEX) drops and
+  recreates the `chunk` table of its database. `ingest-eurlex` only creates what is
+  missing and replaces documents by CELEX id; to re-chunk the EUR-Lex corpus, reingest
+  the years (from the cache) and rebuild the indexes.
 - **`ask` is single-turn** today.
 - If SurrealDB logs `Permission denied` on `./data`, set `HOST_UID`/`HOST_GID` in
   `.env.docker` to your `id -u` / `id -g`.

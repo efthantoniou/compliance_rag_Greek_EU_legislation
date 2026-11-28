@@ -4,6 +4,12 @@ import { pageInfo } from "@/lib/display";
 
 type PageProps = { page: number; pageSize: number; total: number };
 
+// The base Button sets pointer-events-none when disabled, which hides the
+// cursor; re-enable hover so a disabled Previous/Next shows not-allowed, and
+// keep the outline hover background from lighting up. Clicks still do nothing.
+const DISABLED_CURSOR =
+  "disabled:pointer-events-auto disabled:cursor-not-allowed disabled:hover:bg-background dark:disabled:hover:bg-input/30";
+
 // "Results 11–20 of 37" above the list. Focusable (tabIndex -1) so a page
 // change can move focus here.
 const Summary = forwardRef<HTMLParagraphElement, PageProps>(function Summary(
@@ -35,7 +41,7 @@ function Controls({
     <nav aria-label="Search result pages" className="flex items-center justify-between gap-3 pt-2">
       <Button
         variant="outline"
-        className="min-h-11 font-ui"
+        className={`min-h-11 font-ui ${DISABLED_CURSOR}`}
         disabled={disabled || page <= 1}
         onClick={() => onPage(page - 1)}
       >
@@ -46,7 +52,7 @@ function Controls({
       </span>
       <Button
         variant="outline"
-        className="min-h-11 font-ui"
+        className={`min-h-11 font-ui ${DISABLED_CURSOR}`}
         disabled={disabled || page >= pages}
         onClick={() => onPage(page + 1)}
       >

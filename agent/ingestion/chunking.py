@@ -44,6 +44,9 @@ def _make_chunk(doc: Document, paragraphs: list[str], index: int) -> Chunk:
         labels_l2=doc.labels_l2,
         labels_l3=doc.labels_l3,
         chunk_index=index,
+        title=doc.title,
+        date=doc.date,
+        in_force=doc.in_force,
     )
 
 

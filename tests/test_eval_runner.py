@@ -87,6 +87,7 @@ def test_run_eval_saves_named_report_with_run_settings(tmp_path):
     assert metadata["rag_model"] == "llama-krikri-8b-instruct-q6_k.gguf"
     assert metadata["judge_model"] == "llama-krikri-8b-instruct-q6_k.gguf"
     assert metadata["rerank"] is False
+    assert metadata["database"] == "compliance"
 
 
 def test_run_eval_default_name_identifies_model_and_rerank_mode(tmp_path):
@@ -133,3 +134,26 @@ def test_comparison_does_not_warn_when_judge_is_the_same(tmp_path, capsys):
     print_comparison(report, baseline)
 
     assert "judge model differs" not in capsys.readouterr().out
+
+
+def test_comparison_warns_when_runs_searched_different_databases(tmp_path, capsys):
+    baseline = load_report(_run(tmp_path, name="on-compliance"))
+    other = replace(_fake_config(), surrealdb_db="eurlex")
+    report = load_report(_run(tmp_path, config=other, name="on-eurlex"))
+    capsys.readouterr()
+
+    print_comparison(report, baseline)
+
+    assert "database differs (compliance → eurlex)" in capsys.readouterr().out
+
+
+def test_comparison_does_not_warn_about_database_for_old_reports(tmp_path, capsys):
+    # Reports saved before the database was recorded carry no "database" key.
+    baseline = load_report(_run(tmp_path, name="old"))
+    baseline.experiment_metadata.pop("database")
+    report = load_report(_run(tmp_path, name="new"))
+    capsys.readouterr()
+
+    print_comparison(report, baseline)
+
+    assert "database differs" not in capsys.readouterr().out
